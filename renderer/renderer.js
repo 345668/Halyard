@@ -1232,6 +1232,22 @@
     refreshWhisperModels();
   }
   function closeSettings() { saveSettings(); scrim.classList.add('hidden'); }
+
+  // Open Settings on the Keys tab with a specific provider pre-selected and its
+  // key field focused. Used by the onboarding provider picker so a new user goes
+  // straight from "pick a provider" to "paste your key" in one click.
+  function focusProviderInSettings(provider) {
+    openSettings();
+    const keysTab = document.querySelector('.s-tab[data-tab="keys"]');
+    if (keysTab && !keysTab.classList.contains('on')) keysTab.click();
+    const provBtn = document.querySelector(`#provider-seg button[data-provider="${provider}"]`);
+    if (provBtn && !provBtn.classList.contains('on')) provBtn.click();
+    const keyInput = document.getElementById('key-' + provider);
+    if (keyInput) {
+      try { keyInput.scrollIntoView({ block: 'center' }); } catch { /* jsdom-less */ }
+      keyInput.focus();
+    }
+  }
   $('#more-btn').addEventListener('click', openSettings);
   $('#s-close').addEventListener('click', () => { void closeSettings(); });
   scrim.addEventListener('click', (e) => { if (e.target === scrim) void closeSettings(); });
@@ -1267,6 +1283,8 @@
     $('#key-groq').value = settings.apiKeys.groq || '';
     $('#key-minimax').value = settings.apiKeys.minimax || '';
     document.querySelectorAll('#minimax-region-seg button').forEach((b) => b.classList.toggle('on', b.dataset.region === (settings.minimaxRegion || 'global_en')));
+    $('#key-qwen').value = settings.apiKeys.qwen || '';
+    document.querySelectorAll('#qwen-region-seg button').forEach((b) => b.classList.toggle('on', b.dataset.qwenRegion === (settings.qwenRegion || 'intl')));
     $('#key-azure').value = settings.apiKeys.azure || '';
     $('#azure-endpoint').value = settings.azureEndpoint || '';
     const m = settings.models[settings.provider] || { fast: '', smart: '' };
@@ -1351,7 +1369,7 @@
 
   function statusText() {
     const k = settings.apiKeys;
-    const labels = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', deepgram: 'Deepgram', custom: 'Custom', ollama: 'Ollama', groq: 'Groq', minimax: 'MiniMax', azure: 'Azure AI Foundry' };
+    const labels = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', deepgram: 'Deepgram', custom: 'Custom', ollama: 'Ollama', groq: 'Groq', minimax: 'MiniMax', qwen: 'Qwen', azure: 'Azure AI Foundry' };
     const has = Object.keys(labels).filter((p) => k[p]).map((p) => labels[p]);
     // 'auto' walks the same fallback chain src/stt.js builds; an explicit choice
     // is reported as-is so the status line matches what will actually be used.
@@ -1376,6 +1394,11 @@
     $('#s-status').textContent = statusText();
     updateSmartTooltip();
   }));
+  document.querySelectorAll('#qwen-region-seg button').forEach((b) => b.addEventListener('click', () => {
+    settings.qwenRegion = b.dataset.qwenRegion;
+    document.querySelectorAll('#qwen-region-seg button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+
   document.querySelectorAll('#minimax-region-seg button').forEach((b) => b.addEventListener('click', () => {
     settings.minimaxRegion = b.dataset.region;
     document.querySelectorAll('#minimax-region-seg button').forEach((x) => x.classList.toggle('on', x === b));
@@ -1540,6 +1563,7 @@
     settings.apiKeys.ollama = $('#key-ollama').value.trim();
     settings.apiKeys.groq = $('#key-groq').value.trim();
     settings.apiKeys.minimax = $('#key-minimax').value.trim();
+    settings.apiKeys.qwen = $('#key-qwen').value.trim();
     settings.apiKeys.azure = $('#key-azure').value.trim();
     settings.azureEndpoint = $('#azure-endpoint').value.trim();
     if (!settings.models[settings.provider]) settings.models[settings.provider] = {};
@@ -1672,8 +1696,38 @@
     {
       icon: '🔑',
       title: 'Connect an AI provider',
-      body: 'cue uses <strong>your own</strong> API key — pick <span class="hl">OpenAI</span>, <span class="hl">Anthropic</span>, <span class="hl">Google Gemini</span>, or <span class="hl">Azure AI Foundry</span>. Get a key from your provider, then paste it into cue\'s Settings.<br><br><strong>Tip:</strong> For the <em>best</em> real-time listening, add a <span class="hl">Deepgram</span> key (lowest latency streaming transcription). Otherwise, an OpenAI key enables streaming via the Realtime API, and Gemini/Whisper work as batch fallbacks.',
-      buttons: [{ label: 'Open cue Settings', action: () => { finishOnboard(); openSettings(); } }]
+      body: 'cue uses <strong>your own</strong> API key. Pick a provider to jump straight to Settings with its key field ready.<br><br><strong>Tip:</strong> for the <em>best</em> real-time listening, also add a <span class="hl">Deepgram</span> key (lowest-latency streaming). An OpenAI or Gemini key covers transcription too.',
+      render: (bodyEl) => {
+        // Interactive provider picker. Each card selects that provider and opens
+        // Settings focused on its key field, so onboarding leads straight into
+        // pasting a key. Qwen (Alibaba Model Studio) is surfaced as recommended.
+        const providers = [
+          { id: 'qwen', name: 'Qwen', note: 'Alibaba Model Studio · vision + text', rec: true },
+          { id: 'openai', name: 'OpenAI', note: 'Chat + transcription, one key' },
+          { id: 'anthropic', name: 'Anthropic', note: 'Great for screen & coding' },
+          { id: 'gemini', name: 'Google Gemini', note: 'Chat + transcription' },
+          { id: 'groq', name: 'Groq', note: 'Fast open models' },
+          { id: 'minimax', name: 'MiniMax', note: 'Vision + text' },
+          { id: 'azure', name: 'Azure AI', note: 'Your Azure deployment' },
+          { id: 'ollama', name: 'Ollama', note: 'Local · no key needed' },
+          { id: 'custom', name: 'Custom', note: 'Any OpenAI-compatible URL' }
+        ];
+        const grid = document.createElement('div');
+        grid.className = 'ob-providers';
+        providers.forEach((p) => {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'ob-prov' + (p.rec ? ' rec' : '');
+          card.innerHTML =
+            (p.rec ? '<span class="ob-badge">Recommended</span>' : '') +
+            `<span class="ob-prov-name">${p.name}</span>` +
+            `<span class="ob-prov-note">${p.note}</span>`;
+          card.addEventListener('click', () => { finishOnboard(); focusProviderInSettings(p.id); });
+          grid.appendChild(card);
+        });
+        bodyEl.appendChild(grid);
+      },
+      buttons: [{ label: 'Open Settings instead', action: () => { finishOnboard(); openSettings(); } }]
     },
     {
       icon: '🫥',
@@ -1692,6 +1746,7 @@
     $('#ob-icon').textContent = step.icon;
     $('#ob-title').textContent = step.title;
     $('#ob-body').innerHTML = step.body;
+    if (typeof step.render === 'function') step.render($('#ob-body'));
     const btns = $('#ob-buttons'); btns.innerHTML = '';
     (step.buttons || []).forEach((b) => { const el = document.createElement('button'); el.textContent = b.label; el.addEventListener('click', b.action); btns.appendChild(el); });
     const dots = $('#ob-dots'); dots.innerHTML = '';
