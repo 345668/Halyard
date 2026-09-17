@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, safeStorage } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { createAnkerSync, MAX_TRANSCRIPT } = require('./src/anker-sync');
+const { createCaptureBuffer } = require('./src/capture-buffer');
 const path = require('path');
 const os = require('os');
 const store = require('./src/store');
@@ -56,9 +57,10 @@ let sttDisabled = false; // set when the key can't reach any speech model (stops
 const buffers = { you: [], them: [] };
 const transcript = []; // { channel, text, ts } — capped at MAX_TRANSCRIPT_TURNS
 let ankerSync = null;
-let ankerCaptureId = randomUUID();
-let ankerTranscript = '';
-let ankerOverflow = false;
+// The live capture is durable and segmented — see src/capture-buffer.js. It
+// replaces the in-memory ankerTranscript/ankerOverflow pair, which lost the
+// conversation on a crash and silently discarded everything past 60k chars.
+let ankerCapture = null;
 const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal pace
 const FLUSH_MS = 900;
 const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
@@ -98,8 +100,11 @@ const ringBuffers = {
 
 function pushTranscript(turn) {
   const line = `${turn.channel === 'you' ? 'You' : 'Other participant'}: ${turn.text}\n`;
-  if (ankerTranscript.length + line.length > MAX_TRANSCRIPT) ankerOverflow = true;
-  else if (!ankerOverflow) ankerTranscript += line;
+  // Never drops: a line that would exceed the cap starts a new segment.
+  const appended = ankerCapture?.append(line);
+  if (appended?.rolled) {
+    send('anker:segmented', { pendingSegments: appended.pendingSegments });
+  }
   transcript.push(turn);
   if (transcript.length > MAX_TRANSCRIPT_TURNS) transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS);
 }
@@ -478,6 +483,8 @@ async function setCapturing(active) {
   ringBuffers.you.clear(); ringBuffers.them.clear();
   const stoppingLocalTranscriber = localWhisperTranscriber;
   localWhisperTranscriber = null;
+  // Stopping is a natural boundary — get the capture on disk now.
+  try { ankerCapture?.flush(); } catch { /* keep stopping regardless */ }
   send('capture:state', { active: false, streaming: false, mode: stoppingLocalTranscriber ? 'local' : 'off' });
   if (stoppingLocalTranscriber) {
     send('stt:status', { provider: 'local', status: 'stopping' });
@@ -629,7 +636,7 @@ ipcMain.handle('platform:info', () => ({
 }));
 ipcMain.handle('transcript:clear', () => {
   transcript.splice(0, transcript.length);
-  ankerTranscript = ''; ankerOverflow = false; ankerCaptureId = randomUUID();
+  ankerCapture?.clear();
   return { ok: true };
 });
 // Only the local overlay may invoke the upload bridge. Never accept a renderer URL/token destination.
@@ -641,12 +648,36 @@ for (const [channel, handler] of Object.entries({
   'anker:status': () => ankerSync.status(),
   'anker:connect': token => ankerSync.connect(token),
   'anker:disconnect': () => ankerSync.disconnect(),
-  'anker:preview': () => ({ transcript: ankerTranscript, overflow: ankerOverflow }),
+  'anker:preview': () => {
+    const snap = ankerCapture.snapshot();
+    return {
+      transcript: snap.text,
+      segments: snap.segments,
+      pendingSegments: snap.pendingSegments,
+      characters: snap.characters,
+      recoveryError: snap.recoveryError,
+      // Retained for older renderers; overflow is no longer a failure state.
+      overflow: false,
+    };
+  },
   'anker:queue': async input => {
     await captureTransition;
     if (state.capturing || state.transcribing.you || state.transcribing.them) throw new Error('Stop listening and wait for transcription before queueing this capture.');
-    if (ankerOverflow) throw new Error('This capture exceeds 60,000 characters. Export smaller reviewed sections through Anker; no partial transcript was uploaded.');
-    return ankerSync.enqueue({ title: input?.title, consent: input?.consent, transcript: ankerTranscript, externalId: ankerCaptureId });
+    ankerCapture.flush();
+    const snap = ankerCapture.snapshot();
+    const parts = [...snap.segments, { id: snap.id, text: snap.text }].filter(p => p.text.trim());
+    if (!parts.length) throw new Error('There is nothing captured to queue yet.');
+    // A long conversation queues as consecutive parts rather than being
+    // refused outright, which is what the old 60,000-character cap did.
+    let queued = null;
+    for (const [i, part] of parts.entries()) {
+      const title = parts.length > 1 ? `${input?.title ?? 'Capture'} (part ${i + 1} of ${parts.length})` : input?.title;
+      queued = await ankerSync.enqueue({ title, consent: input?.consent, transcript: part.text, externalId: part.id });
+    }
+    // Rotate only after every part is safely queued, so a failure part-way
+    // leaves the capture intact and retryable.
+    ankerCapture.finish();
+    return queued;
   },
   'anker:upload': () => ankerSync.upload(),
   'anker:remove': id => ankerSync.remove(id),
@@ -793,6 +824,7 @@ function createPermissionsWindow() {
 // -------- launch (called after permissions are confirmed) --------
 function launchApp() {
   ankerSync = createAnkerSync({ file: path.join(app.getPath('userData'), 'anker-sync.enc'), safeStorage });
+  ankerCapture = createCaptureBuffer({ file: path.join(app.getPath('userData'), 'capture.enc'), safeStorage, maxChars: MAX_TRANSCRIPT });
   if (isMac && app.dock) app.dock.hide();
 
   whisperModelManager = new WhisperModelManager({ userDataPath: app.getPath('userData') });
@@ -855,6 +887,10 @@ app.whenReady().then(async () => {
 });
 
 app.on('will-quit', () => {
+  // Write the tail of an in-progress capture before we go. Throttled writes
+  // mean the last couple of seconds may not be on disk yet, and quitting is
+  // exactly when that matters.
+  try { ankerCapture?.flush(); } catch { /* never block the quit */ }
   globalShortcut.unregisterAll();
   // Best effort, deliberately not blocking the quit: the library also removes
   // the instance file from a `process.on('exit')` handler, and a file left
