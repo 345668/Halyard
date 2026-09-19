@@ -332,6 +332,65 @@ async function flushChannel(channel) {
   }
 }
 
+// -------- cloud -> local fallback --------
+//
+// One direction only. Cloud failing to local moves audio TOWARD the machine, so
+// it discloses nothing that was not already disclosed and can be automatic.
+// Local failing to cloud must never be automatic: it would send audio the user
+// deliberately kept on the device, at the moment they are least able to notice.
+// That promise is already made in startLocalWhisper's error message, and this
+// must not quietly break it.
+let localFallbackEngaged = false;
+
+/** The installed model to fall back to, or null. Checked BEFORE announcing a
+ *  switch: a fallback to a model that has to be downloaded would stall a call
+ *  that is already failing, which is worse than stopping cleanly. */
+async function localFallbackModel(settings) {
+  if (!whisperModelManager) return null;
+  const runtime = getWhisperRuntime();
+  if (!runtime.available) return null;
+  const modelId = (settings.localWhisper && settings.localWhisper.modelId) || 'base.en';
+  try {
+    await whisperModelManager.verifyInstalledModel(modelId);
+    return modelId;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Switch a failing cloud provider to local Whisper for the rest of the call.
+ * Returns whether it took. Deliberately one-shot: a provider that fails once
+ * tends to fail again, and bouncing between engines mid-conversation produces
+ * a transcript that reads as if two people wrote it.
+ */
+async function fallBackToLocal(provider, reason) {
+  if (localFallbackEngaged || localWhisperTranscriber || !state.capturing) return false;
+  const settings = store.getSettings();
+  if ((settings.sttProvider || 'auto') === 'local') return false; // already there
+  const modelId = await localFallbackModel(settings);
+  if (!modelId) return false;
+
+  localFallbackEngaged = true;
+  try {
+    stopStreamingSTT();
+    stopFlushLoop();
+    await startLocalWhisper(settings);
+    sttDisabled = false;
+    // Announced, never silent: accuracy and latency change, and the transcript
+    // will visibly differ from what came before it.
+    send('status', { message: `${provider} transcription failed (${reason}). Continuing on local Whisper (${modelId}) for the rest of this call — audio stays on this device.` });
+    recordEvent({ level: 'warn', event: 'stt_fell_back_to_local', msg: reason, frame: 'fallBackToLocal', context: { provider, modelId } });
+    return true;
+  } catch (error) {
+    // It did not take; let the caller report the original failure rather than
+    // leaving the user believing local picked it up.
+    localFallbackEngaged = false;
+    console.log('[stt] local fallback failed', error && error.message);
+    return false;
+  }
+}
+
 function handleSttError(err, settings) {
   console.log('[stt] error', err.provider, err.status, err.code, err.message);
   // Recorded before the early return, because the second and hundredth
@@ -348,11 +407,16 @@ function handleSttError(err, settings) {
   const isQuota = err.status === 429 || err.code === 'RESOURCE_EXHAUSTED' || (err.message && err.message.includes('Quota exceeded'));
   const noAccess = err.status === 403 || err.status === 401 || err.code === 'model_not_found' || isQuota;
   sttDisabled = true; // stop hammering the API every few seconds
-  if (noAccess) {
-    send('status', { message: `Transcription off: your ${err.provider} key was rejected or hit a quota limit. Update your key in Settings to resume.` });
-  } else {
-    send('status', { message: 'Transcription error (' + err.provider + '): ' + err.message });
-  }
+  // Try local before telling the user transcription is off: a working local
+  // model makes this a provider switch rather than a dead call.
+  fallBackToLocal(err.provider, err.message || 'provider error').then((took) => {
+    if (took) return;
+    if (noAccess) {
+      send('status', { message: `Transcription off: your ${err.provider} key was rejected or hit a quota limit. Update your key in Settings to resume.` });
+    } else {
+      send('status', { message: 'Transcription error (' + err.provider + '): ' + err.message });
+    }
+  });
 }
 
 function startFlushLoop() {
@@ -382,11 +446,16 @@ function initStreamingSTT() {
         const batchFallbackAvailable = createSTT(settings).available;
         stopStreamingSTT(); // close WebSockets and clear keep-alive intervals
         if (batchFallbackAvailable) {
+          // Same provider, same key — a dropped socket does not mean the HTTP
+          // path is gone, so this stays the first choice.
           send('status', { message: `Streaming transcription (${err.provider}) error: ${err.message}. Falling back to batch mode.` });
           startFlushLoop();
-        } else if (!sttDisabled) {
-          sttDisabled = true;
-          send('status', { message: `Transcription stopped (${err.provider}): ${err.message}. The selected provider has no batch fallback.` });
+        } else {
+          fallBackToLocal(err.provider, err.message || 'stream error').then((took) => {
+            if (took || sttDisabled) return;
+            sttDisabled = true;
+            send('status', { message: `Transcription stopped (${err.provider}): ${err.message}. No batch or local fallback is available.` });
+          });
         }
         streamingMode = false;
       },
@@ -486,6 +555,10 @@ async function setCapturing(active) {
   }
 
   state.capturing = false;
+  // The one-shot fallback is per call, not per process: the next conversation
+  // starts on the user's chosen provider again, rather than silently inheriting
+  // local because an earlier call had a bad minute.
+  localFallbackEngaged = false;
   stopFlushLoop();
   stopStreamingSTT();
   buffers.you = []; buffers.them = [];
