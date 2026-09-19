@@ -29,7 +29,7 @@ cleared by writing code.
 | 4 | No auto-update mechanism of any kind | **High** | Engineering |
 | 5 | The app still calls itself "cue" and asks for your resume | **High** | Engineering |
 | 6 | Windows builds are unsigned — SmartScreen will warn every user | Medium | Code-signing certificate |
-| 7 | `@xmldom/xmldom` high-severity advisories in the dependency tree | Medium | Engineering |
+| 7 | ~~`@xmldom/xmldom` high-severity advisories in the dependency tree~~ | ~~Medium~~ | **Fixed 2026-09-19** |
 | 8 | The in-app "source" link points at the archived repository | Low | Engineering |
 
 ---
@@ -155,7 +155,16 @@ denial-of-service paths. It arrives through the document-parsing chain
 (`mammoth` / `pdf-parse`), which processes **user-supplied files** — the exact
 path where a malicious document matters.
 
-`npm audit fix` claims to resolve it. Worth doing with the test suite as cover.
+**Fixed on 2026-09-19.** `npm audit fix` took `@xmldom/xmldom` to 0.8.15,
+`fast-uri` to 3.1.8 and `js-yaml` to 4.3.2 — lockfile only, `package.json`
+untouched. 172 tests pass and the app boots.
+
+With dev dependencies included the count was 5 high, not 1: the other two are
+`electron` itself and `extract-zip`, and **both are finding 1 wearing a
+different hat** — npm will only clear them by installing Electron 44, which is
+the major upgrade that needs its own project. `npm audit fix --force` would do
+it silently as a side effect of a security chore, which is exactly the wrong
+way to cross eleven majors. 2 high remain, deliberately.
 
 ## 8. Stale source link — Low
 
