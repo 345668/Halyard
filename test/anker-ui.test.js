@@ -98,3 +98,38 @@ test('Electron IPC wrapper text never reaches the user', () => {
   assert.equal(strip("Error invoking remote method 'anker:live-assist': Turn on live assist."), 'Turn on live assist.');
   assert.equal(strip('Plain failure with no wrapper'), 'Plain failure with no wrapper');
 });
+
+// ---- audio capture must start exactly once ----------------------------------
+// Measured 2026-09-19: 7.81 PCM frames/sec against an expected 3.91. startMic()
+// was called twice per activation and its guard could not stop it, so every
+// frame reached the transcriber twice. Both providers doubled every word, and a
+// streaming socket fed at 2x real time falls further behind the longer the
+// conversation runs.
+
+const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+test('startMic is called once per activation', () => {
+  const renderer = stripComments(read('renderer/renderer.js'));
+  const calls = [...renderer.matchAll(/(?<!function )\bstartMic\(\)/g)].length;
+  // One call site in the capture:state handler. Any more is the bug returning.
+  assert.equal(calls, 1, `startMic() is invoked ${calls} times; it must be invoked once`);
+});
+
+test('startMic refuses re-entry synchronously, not after an await', () => {
+  const renderer = stripComments(read('renderer/renderer.js'));
+  const fn = renderer.slice(renderer.indexOf('async function startMic'), renderer.indexOf('function stopMic'));
+  const guard = fn.indexOf('micStarting');
+  const firstAwait = fn.indexOf('await');
+  assert.ok(guard !== -1, 'startMic needs an in-flight marker');
+  assert.ok(guard < firstAwait, 'the guard must be set before the first await, or concurrent callers all pass it');
+  assert.match(fn, /if \(micStream \|\| micStarting\)/);
+});
+
+test('the audio meter stays available to catch this class of regression', () => {
+  // Frames-per-second against the expected rate is the only signal that
+  // distinguishes doubled audio from a transcription-quality problem.
+  const main = read('main.js');
+  assert.match(main, /audioMeterReport\(\)/);
+  assert.match(main, /framesPerSec/);
+  assert.match(main, /expected: \{ framesPerSec: 3\.91/);
+});

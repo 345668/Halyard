@@ -599,8 +599,14 @@
 
   // ---- capture: mic (renderer side) — uses AudioWorklet (modern, off-main-thread) ----
   let audioCtx = null, micStream = null, micWorklet = null;
+  let micStarting = null;
   async function startMic() {
-    if (micStream) return;
+    // Re-entrancy has to be refused SYNCHRONOUSLY. Checking micStream alone is
+    // not enough: it is set after an await, so concurrent callers all see null
+    // and each opens its own capture graph. Holding the in-flight promise makes
+    // a second call join the first instead of racing it.
+    if (micStream || micStarting) return micStarting;
+    micStarting = (async () => {
     try {
       micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -671,9 +677,16 @@
       } else {
         showStatus('Microphone capture could not be started. Check your mic permissions and try again.');
       }
+    } finally {
+      micStarting = null;
     }
+    })();
+    return micStarting;
   }
   function stopMic() {
+    // Clear the in-flight marker too, or a start that raced a stop would keep
+    // the next start from ever running.
+    micStarting = null;
     if (micWorklet) {
       if (micWorklet._legacy) {
         micWorklet.proc.disconnect(); micWorklet.proc.onaudioprocess = null;
@@ -954,7 +967,13 @@
       // Don't auto-close sidebar — let user keep it open if they want
     }
     updateSttStatus({ active, streaming });
-    if (active) { startMic(); } else { stopMic(); stopSystemAudio(); }
+    // The duplicate `if (active) { startMic(); } ...` that stood here was the
+    // whole doubled-audio bug: startMic ran twice per activation, and its
+    // `if (micStream) return` guard could not stop it, because micStream is
+    // only assigned after `await getUserMedia` — both calls passed the guard
+    // in the same tick. Two mic streams, two AudioContexts, two worklets,
+    // every PCM frame delivered twice. Measured at 7.81 frames/sec against an
+    // expected 3.91.
     if (active && mode === 'local') {
       sttState = 'local';
       const label = document.getElementById('stt-status');

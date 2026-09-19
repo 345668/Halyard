@@ -602,7 +602,7 @@ ipcMain.handle('capture:toggle', () => {
     .then(() => setCapturing(targetState));
   return captureTransition;
 });
-ipcMain.handle('capture:state', () => ({ active: state.capturing }));
+ipcMain.handle('capture:state', () => ({ active: state.capturing, audio: audioMeterReport() }));
 ipcMain.handle('whisper:models', () => getWhisperOverview());
 ipcMain.handle('whisper:model-download', async (_event, modelId) => {
   if (!whisperModelManager) throw new Error('The local Whisper model manager is not ready.');
@@ -703,8 +703,29 @@ for (const [channel, handler] of Object.entries({
   'anker:remove': id => ankerSync.remove(id),
 })) ipcMain.handle(channel, (event, input) => { requireAnkerSender(event); return handler(input); });
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
-ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
-ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
+// Audio-path counters. The renderer cannot be instrumented from outside —
+// window.cue is a frozen contextBridge object — so the only honest place to
+// measure what actually arrives is here, at the receiving end.
+const audioMeter = { you: { frames: 0, bytes: 0 }, them: { frames: 0, bytes: 0 }, startedAt: 0 };
+function meterAudio(channel, arrayBuffer) {
+  if (!audioMeter.startedAt) audioMeter.startedAt = Date.now();
+  audioMeter[channel].frames += 1;
+  audioMeter[channel].bytes += (arrayBuffer && arrayBuffer.byteLength) || 0;
+}
+function audioMeterReport() {
+  const seconds = audioMeter.startedAt ? (Date.now() - audioMeter.startedAt) / 1000 : 0;
+  const per = (n) => (seconds ? Number((n / seconds).toFixed(2)) : 0);
+  return {
+    seconds: Number(seconds.toFixed(1)),
+    you: { ...audioMeter.you, framesPerSec: per(audioMeter.you.frames) },
+    them: { ...audioMeter.them, framesPerSec: per(audioMeter.them.frames) },
+    // 16 kHz mono Int16 in 4096-sample frames: 3.91 frames/sec, 8192 bytes each.
+    expected: { framesPerSec: 3.91, frameBytes: 8192 }
+  };
+}
+
+ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) { meterAudio('you', arrayBuffer); routeAudio('you', arrayBuffer); } });
+ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) { meterAudio('them', arrayBuffer); routeAudio('them', arrayBuffer); } });
 ipcMain.on('mouse:ignore', (_e, v) => { if (win) win.setIgnoreMouseEvents(!!v, { forward: true }); });
 ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });
 ipcMain.on('app:quit', () => app.quit());
