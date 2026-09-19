@@ -1,9 +1,20 @@
-// Anker upload-only bridge. No capture, provider keys, screenshots or live stream.
+// Anker bridge: queued transcript upload, plus an opt-in live assist.
+//
+// Upload stays what it was — the user picks a transcript and it is queued and
+// sent. Live assist (ask) is different in kind: it sends a window of the
+// running transcript to Anker while the call is happening. That is a real
+// change to what leaves the machine, so it is OFF until the user turns it on,
+// and refuses rather than falling back to a quiet default.
+//
+// Still no capture, provider keys, screenshots or audio leave here.
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 
 const ORIGIN = 'https://www.an-ker.de';
 const MAX_TRANSCRIPT = 60000;
+// Matches OBSERVE_WINDOW_CHARS on the server; rejected here so a long call
+// does not make a pointless round trip.
+const MAX_ASSIST_WINDOW = 6000;
 
 function createAnkerSync({ file, safeStorage, fetchImpl = fetch, now = Date.now }) {
   let state = null;
@@ -45,6 +56,10 @@ function createAnkerSync({ file, safeStorage, fetchImpl = fetch, now = Date.now 
     busy = true;
     try { return await fn(); } finally { busy = false; }
   }
+  /** Live assist is a separate consent from connecting a workspace. */
+  function liveAssistEnabled() {
+    return load().liveAssist === true;
+  }
   async function api(token, body) {
     const response = await fetchImpl(`${ORIGIN}/api/calls/sync`, {
       method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(30000),
@@ -61,6 +76,45 @@ function createAnkerSync({ file, safeStorage, fetchImpl = fetch, now = Date.now 
   }
   return {
     status: publicState,
+    /** Opt in or out of sending live transcript windows to Anker. */
+    setLiveAssist(enabled) {
+      if (busy) throw new Error('Wait for the current Anker operation to finish.');
+      const current = load();
+      persist({ ...current, liveAssist: enabled === true });
+      return publicState();
+    },
+    /**
+     * Ask Anker's agent about the call in progress.
+     *
+     * Read-only on the Anker side: the agent may look things up and answer, and
+     * cannot write anything (the server narrows its tools to the Observe tier).
+     * Nothing said here is stored as a transcript — the stored record remains
+     * the one the user explicitly queues.
+     */
+    async ask({ question, window: transcriptWindow, callId } = {}) {
+      const current = load();
+      if (!current.connection) throw new Error('Connect an Anker workspace first.');
+      if (current.liveAssist !== true) throw new Error('Turn on live assist to ask Anker during a call. It sends a window of the running transcript.');
+      const q = typeof question === 'string' ? question.trim() : '';
+      const w = typeof transcriptWindow === 'string' ? transcriptWindow.trim() : '';
+      if (!q && !w) throw new Error('Ask a question, or wait for some conversation to send.');
+      if (w.length > MAX_ASSIST_WINDOW) throw new Error(`Transcript window is too long (max ${MAX_ASSIST_WINDOW} characters).`);
+      const response = await fetchImpl(`${ORIGIN}/api/calls/agent`, {
+        method: 'POST', redirect: 'error',
+        // Slightly beyond the server's own cut-off, so a server-side timeout
+        // surfaces as its message rather than a bare network abort.
+        signal: AbortSignal.timeout(25000),
+        headers: { Authorization: `Bearer ${current.connection.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q, window: w, callId: callId || undefined }),
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(json.error || (response.status === 401
+          ? 'Reconnect Anker: this key expired, was revoked or lost workspace access.'
+          : `Anker could not answer (${response.status}).`));
+      }
+      return { answer: json.answer || '', tools: Array.isArray(json.steps) ? json.steps.map(s => s.tool) : [] };
+    },
     connect(token) {
       return exclusive(async () => {
         if (!/^anker_call_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Paste an Anker Call Intelligence connection key.');
@@ -127,4 +181,4 @@ function createAnkerSync({ file, safeStorage, fetchImpl = fetch, now = Date.now 
     },
   };
 }
-module.exports = { createAnkerSync, ORIGIN, MAX_TRANSCRIPT };
+module.exports = { createAnkerSync, ORIGIN, MAX_TRANSCRIPT, MAX_ASSIST_WINDOW };

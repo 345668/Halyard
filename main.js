@@ -648,6 +648,16 @@ for (const [channel, handler] of Object.entries({
   'anker:status': () => ankerSync.status(),
   'anker:connect': token => ankerSync.connect(token),
   'anker:disconnect': () => ankerSync.disconnect(),
+  'anker:live-assist': enabled => ankerSync.setLiveAssist(enabled === true),
+  // Ask Anker about the call in progress. Read-only upstream: the server
+  // narrows the agent to tools that cannot write. The window is the tail of the
+  // live transcript, capped well below the server's limit so a long call does
+  // not make a round trip that will only be rejected.
+  'anker:ask': async question => {
+    const snap = ankerCapture?.snapshot();
+    const tail = (snap?.text || '').slice(-4000);
+    return ankerSync.ask({ question, window: tail });
+  },
   'anker:preview': () => {
     const snap = ankerCapture.snapshot();
     return {

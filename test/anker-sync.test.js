@@ -63,3 +63,69 @@ test('parallel operations are serialized and failed local persistence is never r
   fs.mkdirSync(`${options.file}.tmp`);
   assert.throws(()=>client.enqueue(capture())); assert.equal(client.status().queue.length,0);
 });
+
+// ---- live assist -----------------------------------------------------------
+// Sending a window of the running transcript is a different promise from
+// queuing one the user picked, so it is off until they turn it on.
+
+test('live assist refuses until it is explicitly turned on', async t => {
+  let called = 0;
+  const { client } = setup(t, async (url) => {
+    if (url.endsWith('/api/calls/sync')) return identity();
+    called += 1;
+    return { ok: true, json: async () => ({ answer: 'a' }) };
+  });
+  await client.connect(token);
+  await assert.rejects(client.ask({ question: 'who is this' }), /Turn on live assist/);
+  assert.equal(called, 0, 'nothing may be sent before consent');
+
+  client.setLiveAssist(true);
+  const result = await client.ask({ question: 'who is this' });
+  assert.equal(called, 1);
+  assert.equal(result.answer, 'a');
+});
+
+test('live assist requires a connected workspace and rejects an oversized window locally', async t => {
+  let called = 0;
+  const { client } = setup(t, async (url) => {
+    if (url.endsWith('/api/calls/sync')) return identity();
+    called += 1;
+    return { ok: true, json: async () => ({ answer: 'a' }) };
+  });
+  await assert.rejects(client.ask({ question: 'x' }), /Connect an Anker workspace/);
+  await client.connect(token);
+  client.setLiveAssist(true);
+  await assert.rejects(client.ask({ window: 'x'.repeat(6001) }), /too long/);
+  await assert.rejects(client.ask({}), /Ask a question/);
+  assert.equal(called, 0, 'no round trip for input the client can reject itself');
+});
+
+test('live assist sends the connection key as a bearer and surfaces the server message', async t => {
+  let seen = null;
+  const { client } = setup(t, async (url, req) => {
+    if (url.endsWith('/api/calls/sync')) return identity();
+    seen = { url, req };
+    return { ok: false, status: 429, json: async () => ({ error: 'Slow down — too many questions in the last minute.' }) };
+  });
+  await client.connect(token);
+  client.setLiveAssist(true);
+  await assert.rejects(client.ask({ question: 'again' }), /Slow down/);
+  assert.equal(seen.url, 'https://www.an-ker.de/api/calls/agent');
+  assert.equal(seen.req.headers.Authorization, `Bearer ${token}`);
+  assert.equal(seen.req.redirect, 'error');
+});
+
+test('the live assist choice survives a restart and can be turned back off', async t => {
+  const { client, options } = setup(t, async () => identity());
+  await client.connect(token);
+  client.setLiveAssist(true);
+  const reopened = createAnkerSync(options);
+  await assert.doesNotReject(async () => {
+    // Reaching the fetch means the stored opt-in was honoured after reload.
+    try { await reopened.ask({ question: 'q' }); } catch (e) {
+      if (/Turn on live assist/.test(e.message)) throw e;
+    }
+  });
+  reopened.setLiveAssist(false);
+  await assert.rejects(reopened.ask({ question: 'q' }), /Turn on live assist/);
+});

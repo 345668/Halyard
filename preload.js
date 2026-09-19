@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('cue', {
   ankerQueue: input => ipcRenderer.invoke('anker:queue', input),
   ankerUpload: () => ipcRenderer.invoke('anker:upload'),
   ankerRemove: id => ipcRenderer.invoke('anker:remove', id),
+  ankerLiveAssist: enabled => ipcRenderer.invoke('anker:live-assist', enabled),
+  ankerAsk: question => ipcRenderer.invoke('anker:ask', question),
   settingsGet: () => ipcRenderer.invoke('settings:get'),
   settingsSet: (patch) => ipcRenderer.invoke('settings:set', patch),
   whisperModels: () => ipcRenderer.invoke('whisper:models'),
