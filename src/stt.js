@@ -74,12 +74,32 @@ function createSTT(settings) {
   }
   if (keys.openai && chain.length > 1) chain.unshift(chain.splice(chain.findIndex((c) => c.p === 'openai'), 1)[0]);
 
+  /**
+   * Why this path cannot transcribe, in the caller's terms.
+   *
+   * This builds a chain of CLOUD providers only — local Whisper runs through
+   * src/local-whisper-transcriber.js on a separate path, and audio never
+   * reaches here while it is running (see routeAudio in main.js). So an empty
+   * chain means two very different things, and saying "add a cloud key" for
+   * both of them told a local-only install to go and buy a key it had
+   * deliberately avoided needing.
+   */
+  const unavailableReason = chain.length
+    ? null
+    : selectedProvider === 'local'
+      ? 'Local Whisper is selected but is not running. Check the runtime and model under Settings → Audio; no audio was sent anywhere.'
+      : selectedProvider !== 'auto'
+        ? `${selectedProvider} is selected for transcription but has no API key. Add one in Settings, or switch provider.`
+        : 'No transcription key set. Add an OpenAI (Whisper), Deepgram, or Gemini key in Settings to enable listening. Screen/LeetCode features work without it.';
+
   let disabledUntil = 0;
   let lastProvider = null;
 
   return {
     available: chain.length > 0,
     providers: chain.map((c) => c.p),
+    selectedProvider,
+    unavailableReason,
     async transcribe(pcm) {
       if (!chain.length || !pcm || pcm.length < 3200) return { text: '' };
       const now = Date.now();

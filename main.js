@@ -6,7 +6,7 @@ const path = require('path');
 const os = require('os');
 const store = require('./src/store');
 const { captureScreenshot } = require('./src/screen');
-const { createSTT } = require('./src/stt');
+const { createSTT, looksLikeHallucination } = require('./src/stt');
 const { parseDocumentFile } = require('./src/resume');
 const { createLLM } = require('./src/llm');
 const { MODES } = require('./src/prompts');
@@ -124,6 +124,13 @@ function getWhisperRuntime() {
 
 function publishTranscript(channel, text) {
   if (!text || !text.trim()) return;
+  // Local Whisper reached this without a hallucination filter, while both
+  // cloud paths had one (src/stt.js for batch, src/stt-streaming.js for
+  // streaming). whisper.cpp emits "you", "Thank you." and similar on near
+  // silence, and a real capture produced five "you" lines that went into the
+  // durable buffer — and would have been uploaded to Anker as part of a call
+  // transcript.
+  if (looksLikeHallucination(text)) return;
   const turn = { channel, text: text.trim(), ts: Date.now() };
   pushTranscript(turn);
   send('transcript', turn);
@@ -301,7 +308,10 @@ async function flushChannel(channel) {
     const settings = store.getSettings();
     const stt = createSTT(settings);
     if (!stt.available) {
-      if (!sttDisabled) { sttDisabled = true; send('status', { message: 'No transcription key set. Add an OpenAI (Whisper), Deepgram, or Gemini key in Settings to enable listening. Screen/LeetCode features work without it.' }); }
+      // The reason comes from createSTT, which knows which provider was
+      // chosen. Telling a local-only install to add a cloud key was both wrong
+      // and the opposite of what that install is for.
+      if (!sttDisabled) { sttDisabled = true; send('status', { message: stt.unavailableReason }); }
       return;
     }
     const res = await stt.transcribe(pcm);
