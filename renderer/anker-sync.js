@@ -1,6 +1,16 @@
 (() => {
   const $ = id => document.getElementById(id);
   let busy = false;
+  /**
+   * Electron wraps anything thrown in a main-process handler as
+   *   Error invoking remote method 'anker:ask': Error: <the real message>
+   * and that prefix was reaching the user verbatim. The messages themselves
+   * are written to be read by a person, so only the wrapper has to go.
+   */
+  function clean(error) {
+    const raw = error?.message || '';
+    return raw.replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, '') || '';
+  }
   function render(state) {
     $('anker-connection').textContent = state.connection ? `${state.connection.workspace} · ${state.connection.persona} · Account ${state.connection.userId}` : 'Not connected';
     // The checkbox mirrors what is actually stored, not what was last clicked.
@@ -30,7 +40,7 @@
     buttons.forEach(button => { button.disabled = true; });
     $('anker-status').textContent = 'Working…';
     try { const state = await action(); if (state?.queue) render(state); $('anker-status').textContent = message || 'Connection status updated.'; }
-    catch (error) { $('anker-status').textContent = error.message || 'Anker operation failed. Your queue is retained.'; try { render(await window.cue.ankerStatus()); } catch {} }
+    catch (error) { $('anker-status').textContent = clean(error) || 'Anker operation failed. Your queue is retained.'; try { render(await window.cue.ankerStatus()); } catch {} }
     finally { busy = false; document.querySelectorAll('[data-pane="anker"] button').forEach(button => { button.disabled = false; }); }
   }
   $('anker-connect').onclick = () => run(async () => { const key = $('anker-key').value.trim(); $('anker-key').value = ''; return window.cue.ankerConnect(key); }, 'Connected. Check the workspace above before queueing a call.');
@@ -88,7 +98,7 @@
       messages.appendChild(source);
     } catch (error) {
       // Anker being unreachable must not read like the call broke.
-      answer.textContent = error?.message || 'Anker could not answer. Your call and local assistant are unaffected.';
+      answer.textContent = clean(error) || 'Anker could not answer. Your call and local assistant are unaffected.';
     } finally {
       asking = false;
       askButton.disabled = false;

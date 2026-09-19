@@ -234,9 +234,16 @@ button:focus { outline: none; }
 
 /* ============================ Action row ============================ */
 #action-row {
-  display: flex; align-items: center; flex-wrap: nowrap; gap: 4px;
-  margin-top: 6px; white-space: nowrap;
+  /* Was nowrap, which fit exactly four actions. A fifth (Ask Anker) ran off
+     the right edge of the panel and was clipped mid-word — the row neither
+     wraps nor scrolls, so there was nowhere for it to go. Wrapping costs one
+     extra line only when the fifth action is actually shown, which is only
+     when live assist is on. */
+  display: flex; align-items: center; flex-wrap: wrap; row-gap: 4px; gap: 4px;
+  margin-top: 6px;
 }
+/* Each action still refuses to break internally; only the ROW wraps. */
+#action-row .act, #action-row .sep { white-space: nowrap; }
 .act {
   display: inline-flex; align-items: center; gap: 6px;
   border: none; background: transparent; cursor: pointer;

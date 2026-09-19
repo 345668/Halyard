@@ -52,10 +52,13 @@
               <button class="act" data-mode="followup"><span class="ic"></span><span>Follow-up</span></button>
               <span class="sep">•</span>
               <button class="act" data-mode="recap"><span class="ic"></span><span>Recap</span></button>
-              <span class="sep">•</span>
               <!-- Answers from the connected Anker workspace rather than the
                    local model: CRM, pipeline, who we know at this firm. Hidden
-                   until live assist is switched on in Anker sync. -->
+                   until live assist is switched on in Anker sync.
+
+                   No leading separator: this action is the one that wraps to a
+                   second line, and a dot left at the start of that line reads
+                   as a stray bullet. The row gap already separates it. -->
               <button class="act hidden" id="anker-ask-btn"
                 title="Ask your Anker workspace about this call — CRM, pipeline and who you know there">
                 <span class="ic"></span><span>Ask Anker</span>

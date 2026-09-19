@@ -56,3 +56,45 @@ test('live assist is described as opt-in where the user turns it on', () => {
   assert.match(pane, /running transcript/i);
   assert.match(pane, /Off by default/i);
 });
+
+// ---- regressions found by running the app -----------------------------------
+// Neither of these is visible from the source alone; both were measured in the
+// live renderer over CDP and are pinned here so they cannot come back.
+
+test('the action row wraps, because a fifth action does not fit', () => {
+  // Measured: with nowrap the Ask Anker button ran past the panel edge and was
+  // clipped mid-word ("Ask An").
+  const start = css.indexOf('#action-row {');
+  const row = css.slice(start, css.indexOf('}', start));
+  assert.match(row, /flex-wrap:\s*wrap/);
+  assert.doesNotMatch(row, /flex-wrap:\s*nowrap/);
+  // The row wraps; the individual actions still must not break internally.
+  assert.match(css, /#action-row \.act[^{]*\{[^}]*white-space:\s*nowrap/);
+});
+
+test('the Ask Anker button carries no leading separator', () => {
+  // With one, the orphan dot wrapped to a second line even while the button was
+  // hidden — pushing every existing user's action row from 32px to 52px.
+  // Strip comments first: the explanatory comment above the button is longer
+  // than any fixed window, so a naive slice looks past the separator entirely.
+  const before = html.slice(0, html.indexOf('id="anker-ask-btn"')).replace(/<!--[\s\S]*?-->/g, '');
+  const tags = [...before.matchAll(/<(\/?)([a-z]+)([^>]*)>/g)];
+  const lastOpen = [...tags].reverse().find(t => !t[1]);
+  assert.ok(lastOpen, 'expected markup before the button');
+  assert.doesNotMatch(lastOpen[3] || '', /class="sep"/,
+    'the element immediately before Ask Anker must not be a separator — it wraps on its own line');
+});
+
+test('Electron IPC wrapper text never reaches the user', () => {
+  // The raw message was: Error invoking remote method 'anker:ask': Error: …
+  assert.match(script, /Error invoking remote method/);
+  const strip = new Function('message', `
+    const error = { message };
+    ${script.slice(script.indexOf('function clean(error)'), script.indexOf('function render(state)'))}
+    return clean(error);
+  `);
+  assert.equal(strip("Error invoking remote method 'anker:ask': Error: Connect an Anker workspace first."),
+    'Connect an Anker workspace first.');
+  assert.equal(strip("Error invoking remote method 'anker:live-assist': Turn on live assist."), 'Turn on live assist.');
+  assert.equal(strip('Plain failure with no wrapper'), 'Plain failure with no wrapper');
+});
