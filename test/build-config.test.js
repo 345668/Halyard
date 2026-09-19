@@ -116,3 +116,13 @@ test('productName keeps its spaces — it is the display name, not a filename', 
   assert.ok(!/\$\{productName\}/.test(config.artifactName),
     'artifactName must not interpolate productName; use the URL-safe slug');
 });
+
+test('Electron stays on a supported major', () => {
+  // Electron backports security fixes to the latest three majors only. 33 sat
+  // eight lines outside that window while this app captured the screen, the
+  // microphone and system audio. Pinned so a careless install cannot walk it
+  // back without someone noticing.
+  const declared = require('../package.json').devDependencies.electron;
+  const major = Number(/(\d+)/.exec(declared)[1]);
+  assert.ok(major >= 44, `electron ${declared} is below the supported window`);
+});

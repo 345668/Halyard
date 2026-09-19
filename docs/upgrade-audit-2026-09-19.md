@@ -23,7 +23,7 @@ cleared by writing code.
 
 | # | Finding | Severity | Blocked on |
 | --- | --- | --- | --- |
-| 1 | Electron 33 is 11 majors behind and receives no security patches | **Critical** | Engineering |
+| 1 | ~~Electron 33 is 11 majors behind and receives no security patches~~ | ~~**Critical**~~ | **Fixed 2026-09-19** |
 | 2 | No code signing certificate — macOS will refuse to open the app | **Critical** | Apple Developer account |
 | 3 | No release has ever been published; the download page has nothing to serve | **High** | 1 + 2 |
 | 4 | No auto-update mechanism of any kind | **High** | Engineering |
@@ -47,11 +47,17 @@ This matters more here than for a typical desktop app. This one captures the
 screen, the microphone and system audio, and holds API keys for Anthropic,
 OpenAI and Google. It is the highest-value process on the user's machine.
 
-**Work:** 33 → 44 crosses eleven majors. Expect real breakage around
-`session`/permission handlers, `desktopCapturer` (which this app leans on
-heavily), and the `screen`/overlay behaviour the invisible window depends on.
-Plan it as its own piece of work with the 151 tests as the safety net, not as a
-version bump in the release commit.
+**Fixed on 2026-09-19** — see
+[electron-44-migration-2026-09-19.md](electron-44-migration-2026-09-19.md).
+
+I expected real breakage around `session`/permission handlers, `desktopCapturer`
+and the overlay window. There was none: the only change required was the version
+itself. The one breaking change that does apply (v39 requiring
+`NSAudioCaptureUsageDescription` on macOS) was already satisfied, because
+`electron-builder.cjs` had set that key all along.
+
+Live capture and the STT path remain untested — running them records the
+microphone and screen — so one real call is still owed before release.
 
 ## 2. No code signing — **Critical, and not a code problem**
 
