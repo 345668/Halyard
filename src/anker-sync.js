@@ -47,6 +47,9 @@ function createAnkerSync({ file, safeStorage, fetchImpl = fetch, now = Date.now 
     const s = load();
     return {
       connection: s.connection ? { ...s.connection.scope } : null,
+      // Surfaced so the settings pane reflects the real stored value rather
+      // than whatever the checkbox happened to be left at.
+      liveAssist: s.liveAssist === true,
       queue: s.queue.map(({ payload, ...item }) => ({ ...item, title: payload.title, characters: payload.transcript.length })),
       busy,
     };

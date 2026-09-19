@@ -3,6 +3,13 @@
   let busy = false;
   function render(state) {
     $('anker-connection').textContent = state.connection ? `${state.connection.workspace} · ${state.connection.persona} · Account ${state.connection.userId}` : 'Not connected';
+    // The checkbox mirrors what is actually stored, not what was last clicked.
+    const toggle = $('anker-live-assist');
+    if (toggle) toggle.checked = state.liveAssist === true;
+    // Offering "Ask Anker" while disconnected or opted out would be a button
+    // whose only outcome is an error, so it is not shown at all.
+    const ask = $('anker-ask-btn');
+    if (ask) ask.classList.toggle('hidden', !(state.connection && state.liveAssist));
     const list = $('anker-queue-list');
     list.replaceChildren();
     for (const item of state.queue) {
@@ -33,4 +40,66 @@
   $('anker-queue').onclick = () => run(async () => { const state = await window.cue.ankerQueue({ title: $('anker-title').value.trim(), consent: $('anker-consent').checked }); $('anker-consent').checked = false; return state; }, 'Capture saved to the encrypted queue. Choose Upload queued calls when ready.');
   $('anker-upload').onclick = () => run(() => window.cue.ankerUpload(), 'Upload pass finished. Pending retries remain in the queue. Open Anker to review saved calls.');
   document.querySelector('[data-tab="anker"]').addEventListener('click', () => run(() => window.cue.ankerStatus()));
+
+  // ── live assist ───────────────────────────────────────────────────────────
+  $('anker-live-assist').onchange = event => run(
+    () => window.cue.ankerLiveAssist(event.target.checked),
+    event.target.checked
+      ? 'Live assist on. Asking sends a window of the running transcript to your workspace.'
+      : 'Live assist off. Nothing is sent during calls.',
+  );
+
+  // Answers land in the same message list as the local assistant, so the user
+  // reads them where they are already looking. The source is labelled: an
+  // answer from the workspace is a different kind of claim from one the local
+  // model made up, and the two must not be mistaken for each other.
+  let asking = false;
+  const askButton = $('anker-ask-btn');
+  async function ask() {
+    if (asking) return;
+    const messages = document.getElementById('messages');
+    const input = document.getElementById('input');
+    const question = (input?.value || '').trim();
+    asking = true;
+    askButton.disabled = true;
+    const label = askButton.querySelector('span:nth-child(2)');
+    const original = label ? label.textContent : '';
+    if (label) label.textContent = 'Asking Anker…';
+    if (question) {
+      const bubble = document.createElement('div');
+      bubble.className = 'user-bubble';
+      bubble.textContent = question;
+      messages.appendChild(bubble);
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const answer = document.createElement('div');
+    answer.className = 'ai-text';
+    messages.appendChild(answer);
+    messages.scrollTop = messages.scrollHeight;
+    try {
+      const result = await window.cue.ankerAsk(question);
+      answer.textContent = result.answer || 'Anker had nothing to add.';
+      const source = document.createElement('div');
+      source.className = 'ai-text small';
+      source.textContent = result.tools?.length
+        ? `From your Anker workspace · ${result.tools.join(', ')}`
+        : 'From your Anker workspace';
+      messages.appendChild(source);
+    } catch (error) {
+      // Anker being unreachable must not read like the call broke.
+      answer.textContent = error?.message || 'Anker could not answer. Your call and local assistant are unaffected.';
+    } finally {
+      asking = false;
+      askButton.disabled = false;
+      if (label) label.textContent = original;
+      messages.scrollTop = messages.scrollHeight;
+    }
+  }
+  askButton.addEventListener('click', ask);
+
+  // Reflect the stored state at startup, so the button is correct before the
+  // settings pane has ever been opened. Failure here is silent on purpose:
+  // the overlay must not open with an error over a locked credential store.
+  window.cue.ankerStatus().then(render).catch(() => {});
 })();
