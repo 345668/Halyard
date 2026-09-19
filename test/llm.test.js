@@ -26,7 +26,7 @@ Module._load = function loadWithOpenAIStub(request, parent, isMain) {
   return originalModuleLoad.call(this, request, parent, isMain);
 };
 
-const { createLLM, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT } = require('../src/llm');
+const { createLLM, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT, qwenModelFor, QWEN_VISION_DEFAULT } = require('../src/llm');
 
 test.after(() => {
   Module._load = originalModuleLoad;
@@ -174,6 +174,48 @@ test('selects the Qwen model for the active tier and reports readiness', () => {
 
   const fast = createLLM(qwenSettings({ smart: false }));
   assert.equal(fast.model, 'qwen-vl-plus');
+});
+
+// The defaults are conversational (qwen-flash / qwen-plus) because this is a
+// call copilot. A text-only model 400s on image_url, so a request carrying a
+// screenshot has to be re-pointed at a vision model or the screen features
+// break silently — these cover that swap in both directions.
+const IMG = 'data:image/png;base64,iVBORw0KGgo=';
+
+test('defaults Qwen to the conversational models, not the vision ones', () => {
+  const settings = { provider: 'qwen', apiKeys: { qwen: 'k' } };
+  assert.equal(createLLM(Object.assign({ smart: false }, settings)).model, 'qwen-flash');
+  // store.js pulls in electron, so its defaults are asserted from the source
+  // rather than by requiring it — the same approach build-config.test.js takes.
+  const storeSource = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'store.js'), 'utf8');
+  assert.match(storeSource, /qwen:\s*\{\s*fast:\s*'qwen-flash',\s*smart:\s*'qwen-plus'\s*\}/);
+  assert.match(storeSource, /qwenVisionModel:\s*'qwen-vl-max'/);
+});
+
+test('sends a screenshot request to a vision model instead of the text default', async () => {
+  capturedCompletionRequest = null;
+  const llm = createLLM(qwenSettings({ models: { qwen: { fast: 'qwen-flash', smart: 'qwen-plus' } } }));
+  await llm.stream({ system: 's', turns: [{ role: 'user', text: 'what is on screen' }], imageDataUrl: IMG, onToken: () => {} });
+  assert.equal(capturedCompletionRequest.model, QWEN_VISION_DEFAULT);
+});
+
+test('leaves a text-only request on the conversational model', async () => {
+  capturedCompletionRequest = null;
+  const llm = createLLM(qwenSettings({ models: { qwen: { fast: 'qwen-flash', smart: 'qwen-plus' } } }));
+  await llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], onToken: () => {} });
+  assert.equal(capturedCompletionRequest.model, 'qwen-plus');
+});
+
+test('respects a vision model the user chose, and an overridden vision fallback', () => {
+  // Already vision-capable: no swap, or the user's explicit choice is ignored.
+  assert.equal(qwenModelFor('qwen-vl-plus', IMG), 'qwen-vl-plus');
+  assert.equal(qwenModelFor('qwen3-omni-flash', IMG), 'qwen3-omni-flash');
+  // Not vision-capable: swapped, honouring a configured override.
+  assert.equal(qwenModelFor('qwen-plus', IMG, 'qwen-vl-plus'), 'qwen-vl-plus');
+  assert.equal(qwenModelFor('qwen-plus', IMG), QWEN_VISION_DEFAULT);
+  // No image: never swapped, whatever the model is.
+  assert.equal(qwenModelFor('qwen-plus', null), 'qwen-plus');
+  assert.equal(qwenModelFor('qwen-plus', ''), 'qwen-plus');
 });
 
 test('routes Qwen to the International compatible-mode endpoint by default', async () => {

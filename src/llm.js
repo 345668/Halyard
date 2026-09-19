@@ -17,7 +17,7 @@ const DEFAULT_MODELS = {
   ollama: 'llama3.2',
   groq: 'llama-3.1-8b-instant',
   minimax: 'MiniMax-M2.7',
-  qwen: 'qwen-vl-plus',
+  qwen: 'qwen-flash',
   azure: 'gpt-4o-mini'
 };
 
@@ -104,13 +104,31 @@ const MINIMAX_BASE_URLS = {
 // Qwen (Alibaba Cloud Model Studio / DashScope) is OpenAI-compatible through its
 // "compatible-mode" gateway, which is region-split just like MiniMax: keys and
 // endpoints are bound to either the International (Singapore) or China (Beijing)
-// account, and a key from one region 401s against the other. The default vision
-// models (qwen-vl-*) accept image_url input, so the screenshot path reuses the
-// OpenAI branch via baseURL, same as MiniMax-M3.
+// account, and a key from one region 401s against the other.
 const QWEN_BASE_URLS = {
   intl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
   cn: 'https://dashscope.aliyuncs.com/compatible-mode/v1'
 };
+
+// The defaults are the CONVERSATIONAL models (qwen-flash / qwen-plus), matching
+// the tiers Anker's own router uses. This app is a call copilot: nearly every
+// request is dialogue, and the vl-* vision models were both slower and weaker
+// at it.
+//
+// But a text-only model 400s on image_url input, which would have silently
+// broken the screen features — so when a request actually carries a screenshot,
+// the qwen branch swaps to a vision model for that call only. Choosing by what
+// the request contains, rather than making the user pick a model that can do
+// both, is why the default can be a conversational one at all.
+const QWEN_VISION_DEFAULT = 'qwen-vl-max';
+const QWEN_VISION_RE = /(^|[-/])vl([-.]|$)|omni/i;
+
+/** The model to send this request with, given whether it carries an image. */
+function qwenModelFor(model, imageDataUrl, visionModel) {
+  if (!imageDataUrl) return model;
+  if (QWEN_VISION_RE.test(model || '')) return model; // already vision-capable
+  return visionModel || QWEN_VISION_DEFAULT;
+}
 
 function stripDataUrl(dataUrl) {
   const m = /^data:(.+?);base64,(.*)$/s.exec(dataUrl || '');
@@ -358,7 +376,11 @@ function createLLM(settings) {
         if (provider === 'ollama') return await streamOllama(args);
         if (provider === 'groq') return await streamOpenAI({ ...args, baseURL: 'https://api.groq.com/openai/v1' });
         if (provider === 'minimax') return await streamOpenAI({ ...args, baseURL: MINIMAX_BASE_URLS[minimaxRegion] || MINIMAX_BASE_URLS.global_en });
-        if (provider === 'qwen') return await streamOpenAI({ ...args, baseURL: QWEN_BASE_URLS[qwenRegion] || QWEN_BASE_URLS.intl });
+        if (provider === 'qwen') return await streamOpenAI({
+          ...args,
+          model: qwenModelFor(args.model, args.imageDataUrl, settings.qwenVisionModel),
+          baseURL: QWEN_BASE_URLS[qwenRegion] || QWEN_BASE_URLS.intl
+        });
         if (provider === 'anthropic') return await streamAnthropic(args);
         if (provider === 'gemini') return await streamGemini(args);
         if (provider === 'azure') return await streamAzure(args);
@@ -370,4 +392,4 @@ function createLLM(settings) {
   };
 }
 
-module.exports = { createLLM, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT };
+module.exports = { createLLM, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT, qwenModelFor, QWEN_VISION_DEFAULT };

@@ -31,6 +31,8 @@ const DEFAULTS = {
   baseUrl: '',
   minimaxRegion: 'global_en',
   qwenRegion: 'intl',
+  // Used only for requests that attach a screenshot.
+  qwenVisionModel: 'qwen-vl-max',
   apiKeys: { openai: '', anthropic: '', gemini: '', deepgram: '', custom: '', ollama: '', groq: '', minimax: '' , qwen: '', azure: '' },
   azureEndpoint: '',
   // Tab 2: Profile
@@ -63,10 +65,12 @@ const DEFAULTS = {
     ollama: { fast: 'llama3.2', smart: 'llama3.3' },
     groq: { fast: 'llama-3.1-8b-instant', smart: 'llama-3.3-70b-versatile' },
     minimax: { fast: 'MiniMax-M2.7', smart: 'MiniMax-M3' },
-    // Qwen vision models handle both text and screenshots, so they work for
-    // every cue mode out of the box. Swap in qwen-max / qwen-plus (text-only)
-    // for the strongest coding answers when the screen isn't needed.
-    qwen: { fast: 'qwen-vl-plus', smart: 'qwen-vl-max' },
+    // Conversational by default, the same tiers Anker's router uses: this is a
+    // call copilot, so dialogue is the common case. A request that carries a
+    // screenshot is sent to qwenVisionModel instead (see qwenModelFor in
+    // llm.js), so the screen features keep working without the user having to
+    // pick a model that does both.
+    qwen: { fast: 'qwen-flash', smart: 'qwen-plus' },
     azure: { fast: 'gpt-4o-mini', smart: 'gpt-4o' }
   }
 };
