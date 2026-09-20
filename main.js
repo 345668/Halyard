@@ -15,6 +15,7 @@ const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
 const { buildInterviewContext, detectCategory } = require('./src/interview-context');
 const rollingSummary = require('./src/rolling-summary');
+const { createBriefFolder } = require('./src/brief-folder');
 const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
 
 // macOS system-audio loopback (the "them" channel via getDisplayMedia) does not
@@ -114,58 +115,19 @@ function pushTranscript(turn) {
     // from the prompt. `recap`, which asks for the whole transcript, silently
     // recapped the last half hour. They are held for folding into the brief
     // instead.
-    const evicted = transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS);
-    pendingFold.push(...evicted);
-    scheduleFold();
+    briefFolder.push(transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS));
   }
 }
 
 // -------- rolling conversation brief --------
-let conversationBrief = '';
-let pendingFold = [];
-let foldTimer = null;
-let folding = false;
-
-/** Fold off the critical path. A summary is never worth adding latency to an
- *  answer, so it waits for a quiet moment rather than racing the next reply. */
-function scheduleFold() {
-  if (foldTimer || !rollingSummary.shouldFold(pendingFold)) return;
-  foldTimer = setTimeout(() => { foldTimer = null; foldBrief(); }, FOLD_DELAY_MS);
-}
-
-async function foldBrief() {
-  if (folding || state.busy || !rollingSummary.shouldFold(pendingFold)) return;
-  folding = true;
-  const batch = pendingFold;
-  pendingFold = [];
-  try {
-    const llm = createLLM(store.getSettings());
-    if (!llm.ready) { pendingFold = batch.concat(pendingFold); return; }
-    const prompt = rollingSummary.buildFoldPrompt(conversationBrief, batch);
-    let out = '';
-    await llm.stream({
-      system: 'You keep a running brief of a live conversation. Return only the brief.',
-      turns: [{ role: 'user', text: prompt }],
-      onToken: (t) => { out += t; },
-    });
-    const next = rollingSummary.applyFold(out);
-    if (next) conversationBrief = next;
-  } catch (error) {
-    // The turns are already gone from the live window; putting them back lets
-    // the next attempt include them rather than losing that stretch entirely.
-    pendingFold = batch.concat(pendingFold);
-    console.log('[brief] fold failed', error && error.message);
-  } finally {
-    folding = false;
-    scheduleFold();
-  }
-}
-
-function resetBrief() {
-  conversationBrief = '';
-  pendingFold = [];
-  if (foldTimer) { clearTimeout(foldTimer); foldTimer = null; }
-}
+// Orchestration lives in src/brief-folder.js so it can be exercised without
+// Electron; this only supplies the model, the busy check and the timing.
+const briefFolder = createBriefFolder({
+  createLLM: () => createLLM(store.getSettings()),
+  isBusy: () => state.busy,
+  delayMs: FOLD_DELAY_MS,
+  onError: (message) => console.log('[brief] fold failed', message),
+});
 
 function send(channel, data) { if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
 
@@ -617,7 +579,7 @@ async function setCapturing(active) {
   // starts on the user's chosen provider again, rather than silently inheriting
   // local because an earlier call had a bad minute.
   localFallbackEngaged = false;
-  resetBrief();
+  briefFolder.reset();
   stopFlushLoop();
   stopStreamingSTT();
   buffers.you = []; buffers.them = [];
@@ -684,7 +646,7 @@ async function runFeature(mode, userText) {
     let contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript);
     // The brief carries the part of the call that no longer fits in the live
     // window. Labelled as summarised so the model does not quote it as speech.
-    const briefBlock = rollingSummary.formatBrief(conversationBrief);
+    const briefBlock = briefFolder.block();
     if (briefBlock) contextBlock = briefBlock + '\n\n' + contextBlock;
     const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
     const built = def.build({ transcript, userText: userText || '' });

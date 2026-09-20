@@ -79,40 +79,32 @@ test('token estimates are monotonic and non-zero for real text', () => {
 });
 
 // ---- wiring into main.js ----------------------------------------------------
-// The fold runs in the Electron main process, which cannot be required
-// headlessly, so these assert the wiring rather than execute it.
+// The fold's BEHAVIOUR is covered in brief-folder.test.js, against a stub
+// model. What is left here is the wiring main.js still owns: that eviction
+// feeds the folder, that the brief reaches the prompt, and that it is per call.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 
 test('evicted turns are folded, not dropped', () => {
-  // The splice that used to discard the first hour of a long call now keeps
-  // what it removes.
-  assert.match(main, /const evicted = transcript\.splice\([^)]*\);\s*\n\s*pendingFold\.push\(\.\.\.evicted\);/);
-  assert.match(main, /scheduleFold\(\)/);
+  // The splice that used to discard the first hour of a long call now hands
+  // what it removes to the folder.
+  assert.match(main, /briefFolder\.push\(transcript\.splice\(/);
 });
 
-test('folding stays off the critical path', () => {
-  // A summary is never worth adding latency to an answer.
-  assert.match(main, /FOLD_DELAY_MS/);
-  assert.match(main, /if \(folding \|\| state\.busy \|\| !rollingSummary\.shouldFold\(pendingFold\)\) return;/);
-});
-
-test('a failed fold returns the turns rather than losing that stretch', () => {
-  const fn = main.slice(main.indexOf('async function foldBrief'), main.indexOf('function resetBrief'));
-  assert.match(fn, /pendingFold = batch\.concat\(pendingFold\)/);
-  // Twice: once when there is no model available, once on a thrown error.
-  assert.equal((fn.match(/batch\.concat\(pendingFold\)/g) || []).length, 2);
+test('the folder is given the model, the busy check and the lull', () => {
+  const wiring = main.slice(main.indexOf('const briefFolder = createBriefFolder'), main.indexOf('function send(channel'));
+  assert.match(wiring, /createLLM: \(\) => createLLM\(store\.getSettings\(\)\)/);
+  assert.match(wiring, /isBusy: \(\) => state\.busy/);
+  assert.match(wiring, /delayMs: FOLD_DELAY_MS/);
 });
 
 test('the brief reaches the prompt, ahead of the live window', () => {
-  assert.match(main, /const briefBlock = rollingSummary\.formatBrief\(conversationBrief\);/);
+  assert.match(main, /const briefBlock = briefFolder\.block\(\);/);
   assert.match(main, /if \(briefBlock\) contextBlock = briefBlock \+ '\\n\\n' \+ contextBlock;/);
 });
 
 test('the brief is per call, not per process', () => {
-  assert.match(main, /resetBrief\(\);/);
-  const reset = main.slice(main.indexOf('function resetBrief'));
-  assert.match(reset.slice(0, 200), /conversationBrief = '';[\s\S]*pendingFold = \[\]/);
+  assert.match(main, /briefFolder\.reset\(\);/);
 });
