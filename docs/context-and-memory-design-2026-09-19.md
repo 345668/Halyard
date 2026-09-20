@@ -12,28 +12,39 @@ would have been measured against corrupted input.
 
 ---
 
-## 1. Context for long conversations
+## 1. Context for long conversations — **built 2026-09-20**
 
 ### What exists
 
-`src/context.js` builds the prompt context. The window is a fixed slice:
+**Correction (2026-09-20).** This section originally described `src/context.js`.
+That module is **dead code** — only its own test requires it; `main.js` never
+does. The real path is worse than described, and in a way that matters.
+
+Two losses stack:
+
+1. `src/prompts.js` shows the model a per-mode slice — `formatTranscript(ctx.transcript, 14)`
+   and friends, 12 to 20 turns.
+2. `main.js` caps the transcript array itself:
 
 ```js
-const MODE_WINDOW = { assist: 12, say: 14, followup: 20, recap: 0, ask: 12, leetcode: 0 };
-function getRecent(turns, n) { return turns.slice(-n); }
+const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal pace
+transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS);
 ```
+
+So in a ninety-minute interview the first hour is not merely absent from the
+prompt — **it is destroyed at the source**. Even `recap`, which asks for the
+whole transcript, silently recaps the last half hour and gives no sign that it
+is doing so.
 
 ### The problem
 
-Twelve turns is roughly the last two minutes. In a ninety-minute interview,
-**everything before those two minutes is simply gone** — the role discussed at
-the start, the number you quoted twenty minutes ago, the objection already
-answered. The model cannot refer back to any of it, and worse, it will happily
-contradict it.
+Twelve turns is roughly the last two minutes. Everything before it is gone —
+the role discussed at the start, the number quoted twenty minutes ago, the
+objection already answered. The model cannot refer back to any of it, and it
+will happily contradict it.
 
-`recap` and `leetcode` pass `0`, meaning the whole transcript. So the two
-extremes are both present and neither is right for a long call: 12 turns
-forgets, and everything blows the context window and the latency budget.
+`recap` and `leetcode` pass `0`, meaning "the whole transcript" — which is only
+ever the surviving 200 turns.
 
 ### Proposed
 
@@ -62,17 +73,20 @@ protect.
 
 ### What exists
 
-Two pieces, already wired, with nothing between them:
+**Correction (2026-09-20).** This originally said the injection point already
+existed, citing `memory: state.memory || []` in `src/context.js`. That module is
+dead code (see §1), so **there is no memory hook in the live prompt path at
+all** — `src/prompts.js` and `src/interview-context.js` contain no reference to
+memory. This is more work than the original draft implied.
 
-- `src/context.js` puts `memory: state.memory || []` into every prompt. **A
-  hook with no source** — nothing populates it.
-- `src/meetings.js` persists every meeting as `{ id, title, startedAt,
-  transcript, summary, actionItems, followUp, notes, context }`, and its header
-  already says *"returns only the last N summaries for memory injection, never
-  the full transcript of every meeting."*
+What does exist is the store: `src/meetings.js` persists every meeting as
+`{ id, title, startedAt, transcript, summary, actionItems, followUp, notes,
+context }`, and its header already says *"returns only the last N summaries for
+memory injection, never the full transcript of every meeting."* So the data is
+there and was clearly intended for this; the consumer was never built.
 
-So the store exists, the injection point exists, and the wire between them was
-never run.
+The insertion point is now the same one §1 uses — the context block prepended in
+`main.js` before `def.buildSystem`.
 
 ### Proposed
 
@@ -92,8 +106,8 @@ cite, the numbers they quote, how they describe themselves.
 - **Facts carry provenance** — which conversation each came from. Without it, a
   wrong inference cannot be traced or corrected, only tolerated.
 
-Merged into the existing `memory` hook, which means no change to prompt
-construction.
+Injected through the context block, alongside the rolling brief from §1 — so
+the two share one mechanism rather than adding a second.
 
 ## 3. Conversational onboarding — optional, and it must stay optional
 
