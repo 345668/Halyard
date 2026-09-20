@@ -833,29 +833,81 @@ ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 // Audio-path counters. The renderer cannot be instrumented from outside —
 // window.halyard is a frozen contextBridge object — so the only honest place to
 // measure what actually arrives is here, at the receiving end.
-const audioMeter = { you: { frames: 0, bytes: 0 }, them: { frames: 0, bytes: 0 }, startedAt: 0 };
+const blankChannel = () => ({
+  frames: 0, bytes: 0, rmsSum: 0, rmsFrames: 0, peak: 0, silentFrames: 0,
+  utterances: 0, utteranceMs: 0,
+});
+const audioMeter = { you: blankChannel(), them: blankChannel(), startedAt: 0 };
+
+/** A frame whose RMS is below this carries no signal a VAD could use. Digital
+ *  silence is 0; a live but quiet room still reads in the tens. */
+const SILENT_RMS = 3;
+
 function meterAudio(channel, arrayBuffer) {
   if (!audioMeter.startedAt) audioMeter.startedAt = Date.now();
-  audioMeter[channel].frames += 1;
-  audioMeter[channel].bytes += (arrayBuffer && arrayBuffer.byteLength) || 0;
+  const m = audioMeter[channel];
+  m.frames += 1;
+  m.bytes += (arrayBuffer && arrayBuffer.byteLength) || 0;
+  // Frames arriving is not the same as audio arriving, and the difference is
+  // invisible in a frame count. macOS loopback fails this exact way: the track
+  // is live, frames flow at the right rate and size, and every sample is zero.
+  // Counting frames alone would report that as a working channel.
+  if (arrayBuffer && arrayBuffer.byteLength) {
+    try {
+      const level = rms16(Buffer.from(arrayBuffer));
+      m.rmsSum += level;
+      m.rmsFrames += 1;
+      if (level > m.peak) m.peak = level;
+      if (level < SILENT_RMS) m.silentFrames += 1;
+    } catch { /* a malformed frame must not take the capture down */ }
+  }
+}
+/**
+ * A segment Silero released, counted apart from capture frames.
+ *
+ * These used to go through meterAudio() under the same channel, which mixed
+ * two different things into one counter: a 54-second capture reported 182
+ * "frames" on `you` averaging 15.5 KB against an expected 8 KB, because some of
+ * them were utterances. It did accidentally reveal that `them` released none —
+ * its byte count was an exact multiple of the frame size — but that is a
+ * deduction no one should have to make from a counter that is supposed to
+ * answer the question directly.
+ */
+function meterUtterance(channel, byteLength) {
+  const m = audioMeter[channel];
+  if (!m) return;
+  m.utterances += 1;
+  m.utteranceMs += Math.round(byteLength / 32); // 16 kHz mono Int16: 32 bytes per ms
 }
 /** Zeroed when capture starts, or the rate is averaged over the idle minutes
  *  between sessions and reads as a regression that is not there — it showed
  *  2.98 frames/sec against an expected 3.91 while the audio path was fine. */
 function resetAudioMeter() {
-  audioMeter.you = { frames: 0, bytes: 0 };
-  audioMeter.them = { frames: 0, bytes: 0 };
+  audioMeter.you = blankChannel();
+  audioMeter.them = blankChannel();
   audioMeter.startedAt = 0;
 }
 function audioMeterReport() {
   const seconds = audioMeter.startedAt ? (Date.now() - audioMeter.startedAt) / 1000 : 0;
   const per = (n) => (seconds ? Number((n / seconds).toFixed(2)) : 0);
+  const describe = (m) => ({
+    frames: m.frames,
+    bytes: m.bytes,
+    framesPerSec: per(m.frames),
+    meanRms: m.rmsFrames ? Number((m.rmsSum / m.rmsFrames).toFixed(1)) : 0,
+    peakRms: Number(m.peak.toFixed(1)),
+    // The one number that separates "nothing was captured" from "nothing was
+    // said": all frames silent means the stream is connected and empty.
+    silentFrames: m.silentFrames,
+    utterances: m.utterances,
+    meanUtteranceMs: m.utterances ? Math.round(m.utteranceMs / m.utterances) : 0,
+  });
   return {
     seconds: Number(seconds.toFixed(1)),
-    you: { ...audioMeter.you, framesPerSec: per(audioMeter.you.frames) },
-    them: { ...audioMeter.them, framesPerSec: per(audioMeter.them.frames) },
+    you: describe(audioMeter.you),
+    them: describe(audioMeter.them),
     // 16 kHz mono Int16 in 4096-sample frames: 3.91 frames/sec, 8192 bytes each.
-    expected: { framesPerSec: 3.91, frameBytes: 8192 }
+    expected: { framesPerSec: 3.91, frameBytes: 8192, silentRms: SILENT_RMS }
   };
 }
 
@@ -883,7 +935,7 @@ ipcMain.on('vad:utterance', async (_e, payload) => {
     sileroActive = true;
     console.log('[halyard] Silero VAD is driving segmentation; energy VAD stood down');
   }
-  meterAudio(channel, payload.pcm);
+  meterUtterance(channel, pcm.length);
   try {
     if (localWhisperTranscriber) {
       localWhisperTranscriber.pushUtterance
@@ -1065,7 +1117,23 @@ function launchApp() {
 
   // System-audio loopback for getDisplayMedia: hand back a screen source with 'loopback'
   // audio so the renderer can capture what's playing (Zoom/Meet) using Halyard's own grant.
+  // macOS must use the system picker, and this is not a preference.
+  //
+  // With useSystemPicker:false the app supplied its own desktopCapturer source
+  // and asked for audio:'loopback'. Electron accepted it and handed back a
+  // live audio track — and then never started the ScreenCaptureKit audio tap
+  // behind it (electron/electron#52738). The track produced frames at the
+  // correct rate and size with every sample zero, which is the worst possible
+  // failure: a frame counter, a `getAudioTracks().length` check and the
+  // AudioWorklet all report success. Measured over 67 seconds of speech:
+  // 201 frames on `them`, 201 of them silent, peak RMS 0.0, while `you` read a
+  // healthy 2525 mean RMS on the same capture.
+  //
+  // macOS starts the audio tap only when its own picker drives the capture end
+  // to end. The cost is that the user picks a window or screen instead of the
+  // app silently choosing screen 0 — which it was doing, with no dialog at all.
   session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+    // Not called on macOS: the system picker handles the whole request there.
     desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
       if (!sources.length) return callback();
       const request = { video: sources[0] };
@@ -1073,7 +1141,7 @@ function launchApp() {
       else request.audio = 'loopback';
       callback(request);
     }).catch(() => callback());
-  }, { useSystemPicker: false });
+  }, { useSystemPicker: isMac });
 
   // Started before the shortcuts so their registration failures are recorded.
   startAppLink({

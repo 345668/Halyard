@@ -636,7 +636,7 @@
       try {
         await audioCtx.audioWorklet.addModule('audio-worklet-processor.js');
         const source = audioCtx.createMediaStreamSource(micStream);
-        micWorklet = new AudioWorkletNode(audioCtx, 'Halyard-audio-processor');
+        micWorklet = new AudioWorkletNode(audioCtx, 'halyard-audio-processor');
         micWorklet.port.onmessage = (e) => {
           halyard.micPcm(e.data);
         };
@@ -742,7 +742,7 @@
       try {
         await sysCtx.audioWorklet.addModule('audio-worklet-processor.js');
         const source = sysCtx.createMediaStreamSource(new MediaStream(tracks));
-        sysWorklet = new AudioWorkletNode(sysCtx, 'Halyard-audio-processor');
+        sysWorklet = new AudioWorkletNode(sysCtx, 'halyard-audio-processor');
         sysWorklet.port.onmessage = (e) => {
           halyard.systemPcm(e.data);
         };
