@@ -42,16 +42,54 @@ const speaker = (turn) => (turn.channel === 'them' ? 'Them' : 'You');
  */
 function buildFoldPrompt(previousBrief, turns) {
   const lines = turns.map((t) => `${speaker(t)}: ${t.text}`).join('\n');
+  const figures = extractFigures(turns);
   return [
     previousBrief
       ? `Running brief of this conversation so far:\n${previousBrief}\n`
       : 'There is no brief yet; this is the start of the conversation.\n',
     `Part of the conversation that is about to fall out of the live window:\n${lines}\n`,
+    figures.length
+      ? `These figures and quantities were said out loud. Carry every one of them into the brief, exactly as stated, unless a later statement replaces it:\n${figures.map((f) => `- ${f}`).join('\n')}\n`
+      : '',
     'Rewrite the running brief so it covers both. Keep it under 250 words.',
-    'Keep: names, roles, companies, numbers, dates, commitments made, questions asked and not yet answered, and anything either party said they would follow up on.',
-    'Drop: pleasantries, filler, and anything already superseded by a later statement.',
-    'Write it as terse notes, not prose. No preamble, no heading — return the brief itself.',
-  ].join('\n');
+    'MUST keep: every name, company, figure, percentage and date; anything either party committed to, agreed, signed or promised — including letters of intent, term sheets, introductions offered and deadlines; and any question that was asked and not answered.',
+    'A signed agreement or an offered introduction IS a commitment. Never write that there are no commitments while one appears above.',
+    'Drop: pleasantries, filler, and anything a later statement superseded.',
+    'Record only what was said. Do not add assessment, do not note what was "unclear" or "needs further discussion", and do not suggest what should happen next.',
+    'Output the brief itself as plain dash-prefixed lines. No heading, no preamble, no markdown bold.',
+  ].filter(Boolean).join('\n');
+}
+
+/**
+ * Figures said out loud, pulled out deterministically and handed to the model
+ * as must-keeps.
+ *
+ * A real fold dropped "five LOIs ... around five million" and then asserted
+ * there were no commitments — the single most consequential thing in that
+ * conversation, lost to the model's own judgement about what mattered. Numbers
+ * are cheap to find with a regex and far too expensive to lose, so they do not
+ * depend on that judgement any more.
+ */
+const FIGURE_PATTERNS = [
+  /(?:[$€£]\s?\d[\d,.]*(?:\s?(?:k|m|bn|million|billion|thousand))?)/gi,
+  /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d[\d,.]*)\s+(?:million|billion|thousand|percent)\b/gi,
+  /\b\d+(?:\.\d+)?\s?%/g,
+  /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)\s+(?:LOIs?|letters? of intent|term sheets?|customers?|accounts?|months?|weeks?|days?|years?)\b/gi,
+];
+
+function extractFigures(turns) {
+  const seen = new Set();
+  for (const t of turns) {
+    for (const re of FIGURE_PATTERNS) {
+      for (const match of String(t.text || '').matchAll(re)) {
+        const value = match[0].trim();
+        // Bare small integers with a unit like "one month" are noise on their
+        // own; keep enough context to be useful in the brief.
+        if (value.length > 2) seen.add(value);
+      }
+    }
+  }
+  return [...seen].slice(0, 25);
 }
 
 /** Whether there is enough pending material to be worth a model call. */
@@ -67,7 +105,14 @@ function shouldFold(pendingTurns) {
  * tell the difference between a truncated note and a confused one.
  */
 function applyFold(text) {
-  const brief = (text || '').trim();
+  // The instruction not to use headings is ignored often enough that it has to
+  // be enforced here too: a brief is prepended to a prompt, and markdown
+  // headings in the middle of one confuse the structure around them.
+  const brief = (text || '')
+    .replace(/\*\*/g, '')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/^\s*running brief\s*:?\s*$/gim, '')
+    .trim();
   if (!brief) return '';
   if (brief.length <= MAX_BRIEF_CHARS) return brief;
   const cut = brief.slice(0, MAX_BRIEF_CHARS);
@@ -114,6 +159,7 @@ function fitToBudget(brief, turns, maxTokens) {
 
 module.exports = {
   estimateTokens,
+  extractFigures,
   buildFoldPrompt,
   shouldFold,
   applyFold,

@@ -63,8 +63,16 @@ let ankerSync = null;
 // replaces the in-memory ankerTranscript/ankerOverflow pair, which lost the
 // conversation on a crash and silently discarded everything past 60k chars.
 let ankerCapture = null;
-const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal pace
-const FOLD_DELAY_MS = 20000; // fold during a lull, not between a question and its answer
+// Overridable so the rolling brief can be exercised without holding a
+// 35-minute conversation to evict 200 turns. Bounded on both sides: a cap of 0
+// would discard every turn, and an unbounded one defeats the eviction the
+// brief exists to compensate for.
+function envInt(name, fallback, min, max) {
+  const raw = Number.parseInt(process.env[name] || '', 10);
+  return Number.isFinite(raw) && raw >= min && raw <= max ? raw : fallback;
+}
+const MAX_TRANSCRIPT_TURNS = envInt('CUE_MAX_TRANSCRIPT_TURNS', 200, 4, 5000); // ~30–40 minutes at normal pace
+const FOLD_DELAY_MS = envInt('CUE_FOLD_DELAY_MS', 20000, 1000, 600000); // fold during a lull, not between a question and its answer
 const FLUSH_MS = 900;
 const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
 const MIN_BYTES = Math.floor(16000 * 2 * 0.12); // ~0.12s
@@ -700,7 +708,15 @@ ipcMain.handle('capture:toggle', () => {
     .then(() => setCapturing(targetState));
   return captureTransition;
 });
-ipcMain.handle('capture:state', () => ({ active: state.capturing, audio: audioMeterReport() }));
+ipcMain.handle('capture:state', () => ({
+  active: state.capturing,
+  audio: audioMeterReport(),
+  // The brief is otherwise invisible from outside the main process, which made
+  // it impossible to see whether a fold had ever produced anything. The UI will
+  // want this too — a user should be able to see what the assistant still
+  // remembers from earlier in a long call.
+  brief: { text: briefFolder.getBrief(), pending: briefFolder.pendingCount() },
+}));
 ipcMain.handle('whisper:models', () => getWhisperOverview());
 ipcMain.handle('whisper:model-download', async (_event, modelId) => {
   if (!whisperModelManager) throw new Error('The local Whisper model manager is not ready.');

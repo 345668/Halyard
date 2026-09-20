@@ -12,14 +12,29 @@ const BASE_VOCAB = 'CI/CD, Docker, Kubernetes, Terraform, Jenkins, AWS, Azure, G
 function looksLikeHallucination(raw) {
   const trimmed = (raw || '').trim();
   if (!trimmed) return true;
-  if (/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\s]+$/u.test(trimmed)) return true;
-  const t = trimmed.replace(/[.,!?…]+$/g, '').trim().toLowerCase();
-  const artifacts = new Set([
-    'thank you', 'thank you very much', 'thank you for watching', 'thanks for watching',
-    'please subscribe', 'like and subscribe', 'bye-bye', 'bye bye', 'bye', 'you', 'okay'
-  ]);
-  return artifacts.has(t);
+  // Musical notes are as common a silence artefact as "thank you" and are not
+  // Emoji_Presentation, so the pictographic classes alone let ♪♪ straight
+  // through into transcripts.
+  if (/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\u2669-\u266F\s]+$/u.test(trimmed)) return true;
+
+  // Whisper emits these in runs on silence — "Thank you for watching. Thanks
+  // for watching. Bye!" arrived as ONE turn, and an exact-match set cannot see
+  // it. A turn is an artefact when every sentence in it is one.
+  const sentences = trimmed
+    .split(/(?<=[.!?…])\s+/)
+    .map((part) => part.replace(/[.,!?…♪♫\s]+$/g, '').replace(/^[\s♪♫]+/g, '').trim().toLowerCase())
+    .filter(Boolean);
+  if (!sentences.length) return true;
+  return sentences.every((sentence) => ARTIFACTS.has(sentence));
 }
+
+const ARTIFACTS = new Set([
+  'thank you', 'thank you very much', 'thank you so much', 'thanks', 'thanks a lot',
+  'thank you for watching', 'thanks for watching', 'thank you for listening',
+  'please subscribe', 'like and subscribe', 'subscribe',
+  'bye-bye', 'bye bye', 'bye', 'goodbye', 'see you', 'see you next time',
+  'you', 'okay', 'ok', 'mm-hmm', 'mmhmm', 'uh', 'um',
+]);
 
 function buildVocabPrompt(settings) {
   const s = settings || {};

@@ -84,3 +84,37 @@ test('the local path filters the artefacts both cloud paths already filtered', (
     assert.equal(looksLikeHallucination(t), false);
   }
 });
+
+// ---- artefacts that reached a real transcript -------------------------------
+// 2026-09-20, from a live capture: the filter was exact-match only, so runs of
+// artefacts in one turn slipped past, and ♪ is not Emoji_Presentation so music
+// notes were never covered at all. These then folded into the rolling brief as
+// though they were conversation.
+
+test('runs of artefacts in a single turn are caught', () => {
+  // This exact string reached a transcript.
+  assert.equal(looksLikeHallucination('Thank you for watching. Thanks for watching. Bye!'), true);
+  assert.equal(looksLikeHallucination('Thanks. Bye.'), true);
+  assert.equal(looksLikeHallucination('you'), true);
+  assert.equal(looksLikeHallucination('Thanks.'), true);
+});
+
+test('musical notes are caught', () => {
+  for (const t of ['♪♪', '♪♪♪', '♪ ♫ ♪', '♬']) {
+    assert.equal(looksLikeHallucination(t), true, `${t} reached a transcript`);
+  }
+});
+
+test('real speech containing the same words survives', () => {
+  // The filter must not eat a turn because it opens with "Thanks" — this is the
+  // failure mode that would silently delete conversation.
+  for (const t of [
+    'Thanks for the intro to Sarah.',
+    'Thanks, and we signed five LOIs worth five million.',
+    'Okay, so our burn is 90,000 a month.',
+    'You mentioned the cap table.',
+    'Bye for now, but send the deck first.',
+  ]) {
+    assert.equal(looksLikeHallucination(t), false, `real speech was filtered: ${t}`);
+  }
+});

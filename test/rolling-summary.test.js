@@ -20,7 +20,7 @@ test('the brief is regenerated from the previous brief, never appended to', () =
 
 test('the fold prompt keeps what an interview turns on', () => {
   const prompt = buildFoldPrompt('', turns(8));
-  for (const kind of ['names', 'numbers', 'commitments', 'questions asked and not yet answered']) {
+  for (const kind of ['name', 'figure', 'committed', 'question that was asked and not answered']) {
     assert.ok(prompt.includes(kind), `the brief should preserve ${kind}`);
   }
   assert.match(prompt, /There is no brief yet/);
@@ -107,4 +107,55 @@ test('the brief reaches the prompt, ahead of the live window', () => {
 
 test('the brief is per call, not per process', () => {
   assert.match(main, /briefFolder\.reset\(\);/);
+});
+
+// ---- what a real fold lost --------------------------------------------------
+// 2026-09-20: a live fold dropped "five LOIs ... around five million" and then
+// asserted "No commitments made yet" — the most consequential fact in the
+// conversation, lost to the model's judgement about what mattered. Figures are
+// cheap to find deterministically and far too expensive to lose.
+
+const { extractFigures } = require('../src/rolling-summary');
+
+test('figures said out loud are extracted, not left to the model to notice', () => {
+  const said = [
+    { channel: 'you', text: 'we have signed five LOIs, the total amount will be around five million' },
+    { channel: 'you', text: 'a four million raise, 10 to 15% equity, burn is 90,000 a month with 18 months runway' },
+  ];
+  const figures = extractFigures(said);
+  for (const must of ['five LOIs', 'five million', 'four million', '15%', '18 months']) {
+    assert.ok(figures.includes(must), `${must} must survive; it did not last time`);
+  }
+});
+
+test('the fold prompt carries the figures and forbids denying a commitment', () => {
+  const prompt = buildFoldPrompt('', [
+    { channel: 'you', text: 'we signed five LOIs worth five million' },
+  ]);
+  assert.match(prompt, /Carry every one of them into the brief/);
+  assert.match(prompt, /- five LOIs/);
+  assert.match(prompt, /A signed agreement or an offered introduction IS a commitment/);
+  assert.match(prompt, /Never write that there are no commitments/);
+});
+
+test('the prompt forbids the editorialising a real fold produced', () => {
+  // It wrote "Impact of AI on patient care outcomes requires deeper discussion"
+  // — the model's opinion about the conversation, not a fact from it.
+  const prompt = buildFoldPrompt('', [{ channel: 'you', text: 'anything' }]);
+  assert.match(prompt, /Record only what was said/);
+  assert.match(prompt, /needs further discussion/);
+  assert.match(prompt, /do not suggest what should happen next/);
+});
+
+test('headings and preamble are stripped even when the model ignores the instruction', () => {
+  const out = applyFold('**Running Brief:**\n\n## Key Points\n- **4M** raise at 16 pre\n');
+  assert.doesNotMatch(out, /Running Brief/i);
+  assert.doesNotMatch(out, /^#/m);
+  assert.doesNotMatch(out, /\*\*/);
+  assert.match(out, /4M raise at 16 pre/);
+});
+
+test('no figures means no must-keep block rather than an empty one', () => {
+  const prompt = buildFoldPrompt('', [{ channel: 'you', text: 'hello there how are you' }]);
+  assert.doesNotMatch(prompt, /Carry every one of them/);
 });
