@@ -145,3 +145,34 @@ test('Electron stays on a supported major', () => {
   const major = Number(/(\d+)/.exec(declared)[1]);
   assert.ok(major >= 44, `electron ${declared} is below the supported window`);
 });
+
+test('the bundled whisper runtime lands where the packaged app looks for it', () => {
+  // src/whisper-runtime.js resolves the runtime from process.resourcesPath. On
+  // macOS that is inside the .app bundle, not beside it — and the afterPack
+  // hook wrote it beside it, so a build made specifically to include local
+  // transcription shipped without it and reported the runtime unavailable.
+  const { resourcesDirectory } = require('../scripts/after-pack.js');
+
+  const mac = resourcesDirectory({
+    appOutDir: '/tmp/out/mac-arm64',
+    packager: { platform: { nodeName: 'darwin' }, appInfo: { productFilename: 'Halyard' } },
+  });
+  assert.equal(mac, '/tmp/out/mac-arm64/Halyard.app/Contents/Resources');
+
+  const win = resourcesDirectory({
+    appOutDir: '/tmp/out/win-unpacked',
+    packager: { platform: { nodeName: 'win32' }, appInfo: { productFilename: 'Halyard' } },
+  });
+  assert.equal(win, '/tmp/out/win-unpacked/resources');
+
+  // electron-builder's own answer wins when it offers one.
+  const asked = resourcesDirectory({
+    appOutDir: '/tmp/out/mac-arm64',
+    packager: {
+      platform: { nodeName: 'darwin' },
+      appInfo: { productFilename: 'Halyard' },
+      getResourcesDir: (dir) => `${dir}/Halyard.app/Contents/Resources`,
+    },
+  });
+  assert.equal(asked, '/tmp/out/mac-arm64/Halyard.app/Contents/Resources');
+});
