@@ -24,21 +24,6 @@ class AdaptiveVAD {
     this.noiseFloor = 80;
     this.noiseAdaptRate = 0.02;    // how fast noise floor adapts
     this.noiseMaxAdapt = 400;      // don't adapt above this
-    // A rolling floor estimate that does NOT depend on the state machine.
-    //
-    // Adapting only while state === 'silence' deadlocks in a room louder than
-    // the fixed 250 onset: the room tone itself reads as speech, the state
-    // flips on the first frame and never returns, so adaptation never runs
-    // again, so the floor stays at 80 and the onset stays at 250. onSpeechEnd
-    // never fires and every utterance is lost. Measured: at a 300 RMS floor,
-    // 0 of 5 utterances survived — including speech at 2500 RMS.
-    //
-    // Tracking a low percentile of recent frames regardless of state breaks
-    // that cycle: the quietest part of any window is a better estimate of the
-    // room than a value that can only be updated when the room is already
-    // judged quiet.
-    this.recentEnergies = [];
-    this.energyWindow = options.energyWindow || 100; // ~3 s of 30 ms frames
 
     // State machine
     this.state = 'silence'; // 'silence' | 'speech' | 'trailing'
@@ -83,23 +68,6 @@ class AdaptiveVAD {
       }
     }
 
-    // Deadlock recovery, and nothing more.
-    //
-    // A first attempt raised the floor from a rolling percentile on EVERY
-    // frame. That fixed the noisy-room deadlock and broke ordinary dictation:
-    // during continuous speech the window is mostly speech, so the floor
-    // drifted up toward it, the onset followed at 2.5x, and only the loudest
-    // syllables crossed. A real capture came back as "Hey", "million.", "is" —
-    // single words where sentences had been.
-    //
-    // So the floor is left alone in normal operation. It is only recomputed
-    // when the state machine is demonstrably stuck: speech reported
-    // continuously for the whole window, which no one does. That is the
-    // signature of room tone above the onset, and the only case the original
-    // bug needed.
-    this.recentEnergies.push(energy);
-    if (this.recentEnergies.length > this.energyWindow) this.recentEnergies.shift();
-
     // Dynamic thresholds based on noise floor
     const dynamicOnset = Math.max(this.onsetThreshold, this.noiseFloor * 2.5);
     const dynamicOffset = Math.max(this.offsetThreshold, this.noiseFloor * 1.5);
@@ -121,22 +89,6 @@ class AdaptiveVAD {
         if (isSpeech) {
           this.speechFrameCount++;
           this.totalSpeechFrames++;
-          // Nobody speaks continuously for the length of the window. If that
-          // appears to be happening, the onset is below the room and this is
-          // room tone being read as speech — end the utterance so the audio is
-          // transcribed rather than accumulating until maxUtteranceMs.
-          if (this.speechFrameCount >= this.energyWindow && this.recentEnergies.length >= this.energyWindow) {
-            // Re-estimate from the quietest fifth of the window before
-            // releasing, or the same deadlock re-forms on the next frame.
-            const sorted = [...this.recentEnergies].sort((a, b) => a - b);
-            const quietest = sorted[Math.floor(sorted.length * 0.2)];
-            if (quietest > this.noiseFloor) this.noiseFloor = Math.min(quietest, this.noiseMaxAdapt);
-            this.onSpeechEnd(this.speechFrameCount * this.frameDurationMs);
-            this.onVADState('silence');
-            this.state = 'silence';
-            this.speechFrameCount = 0;
-            this.silenceFrameCount = 0;
-          }
         } else if (isSilence) {
           this.silenceFrameCount = 1;
           this.state = 'trailing';
