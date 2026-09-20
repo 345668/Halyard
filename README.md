@@ -74,8 +74,8 @@ Go to the [**Releases**](../../releases) page, then choose your platform:
 You need [Node.js](https://nodejs.org) 22.12+ installed (required by dev dependencies). No Xcode and no Visual Studio build tools required — Halyard deliberately avoids native modules.
 
 ```bash
-git clone https://github.com/345668/anker-call-intelligence.git
-cd anker-call-intelligence
+git clone https://github.com/345668/Halyard.git
+cd Halyard
 npm install
 npm start
 ```
