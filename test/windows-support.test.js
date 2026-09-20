@@ -19,19 +19,19 @@ test('ships every runtime directory in packaged builds', () => {
   assert.ok(builder.files.includes('renderer/**/*'));
 });
 
-test('macOS drives getDisplayMedia through the system picker', () => {
-  // electron/electron#52738: with useSystemPicker:false and an app-supplied
-  // source, Electron returns a live audio track and never starts the
-  // ScreenCaptureKit tap behind it. Frames arrive at the right rate and size
-  // with every sample zero — a failure no track check or frame counter can
-  // see. Measured: 201 frames on `them`, 201 silent, peak RMS 0.0.
-  // Comments stripped: the explanation above the call names the broken value,
-  // and matching prose would make this assert the opposite of its intent.
+test('macOS turns off the CoreAudio Tap that returns silent loopback audio', () => {
+  // On macOS 14.2+ Chromium defaults system-audio capture to Apple's CoreAudio
+  // Tap instead of ScreenCaptureKit. The tap hands back a live audio track
+  // that delivers digital silence: measured here as 201 frames of the correct
+  // size at the correct rate, peak RMS 0.0, on a capture where the microphone
+  // read 2525 mean RMS. Nothing short of looking at the samples tells the two
+  // apart, which is why this switch is worth pinning.
+  //
+  // Comments are stripped first: the explanation beside the switch names the
+  // feature, and matching prose would let the test pass on a comment alone.
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^\s*\/\/.*$/gm, '');
-  assert.match(main, /useSystemPicker:\s*isMac/,
-    'macOS system audio is silent unless the system picker drives the capture');
-  assert.ok(!/useSystemPicker:\s*false/.test(main),
-    'useSystemPicker:false silently disables macOS loopback audio');
+  assert.match(main, /appendSwitch\(\s*'disable-features',\s*'MacCatapLoopbackAudioForScreenShare'\s*\)/,
+    'without this, macOS system audio is a live track of pure silence');
 });

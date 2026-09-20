@@ -36,6 +36,19 @@ const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLi
 // harmless no-op. Must run before app is ready.
 if (process.platform === 'darwin') {
   app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,MacSckSystemAudioLoopbackOverride');
+  // And on macOS 14.2+ it needs one feature switched OFF.
+  //
+  // Chromium changed the default there from ScreenCaptureKit to Apple's
+  // CoreAudio Tap ("Catap"). The tap yields a live audio track that delivers
+  // digital silence: measured here as 201 frames of 8192 bytes at the correct
+  // rate, peak RMS 0.0, on a capture where the microphone channel read a
+  // healthy 2525 mean RMS. Nothing in the track, the worklet or the frame
+  // counters distinguishes it from a working channel — see the audio meter's
+  // silentFrames, which exists because of this.
+  //
+  // Electron documents the switch for exactly this. Turning the tap off falls
+  // back to the ScreenCaptureKit path, which is the one that works.
+  app.commandLine.appendSwitch('disable-features', 'MacCatapLoopbackAudioForScreenShare');
 }
 const { WhisperModelManager } = require('./src/whisper-model-manager');
 const { requireWhisperModel } = require('./src/whisper-model-catalog');
@@ -1117,23 +1130,17 @@ function launchApp() {
 
   // System-audio loopback for getDisplayMedia: hand back a screen source with 'loopback'
   // audio so the renderer can capture what's playing (Zoom/Meet) using Halyard's own grant.
-  // macOS must use the system picker, and this is not a preference.
+  // The app supplies the source itself rather than using the macOS system
+  // picker. Both were measured on this machine:
   //
-  // With useSystemPicker:false the app supplied its own desktopCapturer source
-  // and asked for audio:'loopback'. Electron accepted it and handed back a
-  // live audio track — and then never started the ScreenCaptureKit audio tap
-  // behind it (electron/electron#52738). The track produced frames at the
-  // correct rate and size with every sample zero, which is the worst possible
-  // failure: a frame counter, a `getAudioTracks().length` check and the
-  // AudioWorklet all report success. Measured over 67 seconds of speech:
-  // 201 frames on `them`, 201 of them silent, peak RMS 0.0, while `you` read a
-  // healthy 2525 mean RMS on the same capture.
+  //   useSystemPicker: false  ->  audio track present, every sample zero
+  //   useSystemPicker: true   ->  no audio track at all ("no loopback track")
   //
-  // macOS starts the audio tap only when its own picker drives the capture end
-  // to end. The cost is that the user picks a window or screen instead of the
-  // app silently choosing screen 0 — which it was doing, with no dialog at all.
+  // The system picker is therefore not the missing piece it looked like, and
+  // it costs the user a dialog on every capture. The silence has a different
+  // cause — Chromium's CoreAudio Tap default on macOS 14.2+ — and is disabled
+  // by a command-line switch at the top of this file.
   session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
-    // Not called on macOS: the system picker handles the whole request there.
     desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
       if (!sources.length) return callback();
       const request = { video: sources[0] };
@@ -1141,7 +1148,7 @@ function launchApp() {
       else request.audio = 'loopback';
       callback(request);
     }).catch(() => callback());
-  }, { useSystemPicker: isMac });
+  }, { useSystemPicker: false });
 
   // Started before the shortcuts so their registration failures are recorded.
   startAppLink({
