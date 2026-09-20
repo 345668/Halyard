@@ -30,6 +30,12 @@ const { UtteranceSegmenter } = require('../src/utterance-segmenter');
 // including a quiet room, and fixed absolute thresholds cannot separate speech
 // from room tone across normal microphone levels. The recommendation is to
 // replace the energy VAD rather than tune it.
+//
+// 2026-09-20, later: done. Silero VAD (renderer/silero-vad.js) now decides
+// boundaries and hands main complete utterances. Verified on live speech —
+// three sentences arrived as ONE coherent turn where the energy VAD had been
+// producing "I", "total", "the". These tests stay todo because the energy VAD
+// they describe is still present as the fallback path, and still has the bug.
 
 function tone(rms, ms) {
   const n = Math.floor(16000 * ms / 1000);

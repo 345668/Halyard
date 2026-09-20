@@ -643,6 +643,10 @@
         source.connect(micWorklet);
         // Don't connect to destination — we just capture, don't play
         cue.log('mic AudioWorklet processor attached');
+        // Same stream — never a second getUserMedia. Silero replaces the
+        // energy VAD when it loads, and main ignores its own when utterances
+        // start arriving.
+        window.__sileroVad?.start(micStream);
       } catch (workletErr) {
         // Fallback to ScriptProcessor if AudioWorklet fails (shouldn't happen in Electron 33+)
         cue.log('AudioWorklet failed, falling back to ScriptProcessor: ' + workletErr.message);
@@ -697,6 +701,7 @@
       micWorklet = null;
     }
     if (audioCtx) { audioCtx.close(); audioCtx = null; }
+    window.__sileroVad?.stop();
     if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
   }
 

@@ -588,6 +588,7 @@ async function setCapturing(active) {
   // starts on the user's chosen provider again, rather than silently inheriting
   // local because an earlier call had a bad minute.
   localFallbackEngaged = false;
+  sileroActive = false;
   briefFolder.reset();
   stopFlushLoop();
   stopStreamingSTT();
@@ -847,7 +848,61 @@ function audioMeterReport() {
   };
 }
 
-ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) { meterAudio('you', arrayBuffer); routeAudio('you', arrayBuffer); } });
+// Whether Silero is deciding boundaries. Set by the first utterance that
+// arrives; until then the energy path runs, so a failed model load costs
+// nothing. Cleared per capture so a session that loses the model does not stay
+// silently degraded for the rest of the process.
+let sileroActive = false;
+
+ipcMain.on('vad:speech', (_e, payload) => {
+  if (!state.capturing) return;
+  const channel = payload?.channel === 'them' ? 'them' : 'you';
+  send('vad:state', { channel, speaking: payload?.speaking === true });
+});
+
+// A complete utterance, already segmented by the model. It goes straight to
+// transcription: there is no energy threshold left to fragment it, and no
+// segmenter to hold it until a silence that may never register.
+ipcMain.on('vad:utterance', async (_e, payload) => {
+  if (!state.capturing || !payload?.pcm) return;
+  const channel = payload.channel === 'them' ? 'them' : 'you';
+  const pcm = Buffer.from(payload.pcm);
+  if (pcm.length < 3200) return; // under ~100 ms is not a turn
+  if (!sileroActive) {
+    sileroActive = true;
+    console.log('[cue] Silero VAD is driving segmentation; energy VAD stood down');
+  }
+  meterAudio(channel, payload.pcm);
+  try {
+    if (localWhisperTranscriber) {
+      localWhisperTranscriber.pushUtterance
+        ? localWhisperTranscriber.pushUtterance(channel, pcm)
+        : localWhisperTranscriber.push(channel, pcm);
+      return;
+    }
+    if (streamingMode && streamingSTT[channel]) { streamingSTT[channel].sendAudio(payload.pcm); return; }
+    const settings = store.getSettings();
+    const stt = createSTT(settings);
+    if (!stt.available) {
+      if (!sttDisabled) { sttDisabled = true; send('status', { message: stt.unavailableReason }); }
+      return;
+    }
+    const result = await stt.transcribe(pcm);
+    if (result.error) { handleSttError(result.error, settings); return; }
+    if (result.text && result.text.trim()) publishTranscript(channel, result.text);
+  } catch (error) {
+    console.log('[cue] utterance transcription failed', error && error.message);
+  }
+});
+
+ipcMain.on('mic:pcm', (_e, arrayBuffer) => {
+  if (!state.capturing) return;
+  meterAudio('you', arrayBuffer);
+  // Once Silero is driving, the raw stream is only needed by the streaming
+  // providers, which want continuous audio rather than segments.
+  if (sileroActive && !streamingMode) return;
+  routeAudio('you', arrayBuffer);
+});
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) { meterAudio('them', arrayBuffer); routeAudio('them', arrayBuffer); } });
 ipcMain.on('mouse:ignore', (_e, v) => { if (win) win.setIgnoreMouseEvents(!!v, { forward: true }); });
 ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });

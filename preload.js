@@ -28,6 +28,10 @@ contextBridge.exposeInMainWorld('cue', {
   captureState: () => ipcRenderer.invoke('capture:state'),
   micPcm: (arrayBuffer) => ipcRenderer.send('mic:pcm', arrayBuffer),
   systemPcm: (arrayBuffer) => ipcRenderer.send('system:pcm', arrayBuffer),
+  // Silero decides utterance boundaries in the renderer; main receives whole
+  // utterances rather than a stream it has to segment itself.
+  vadUtterance: (payload) => ipcRenderer.send('vad:utterance', payload),
+  vadSpeech: (payload) => ipcRenderer.send('vad:speech', payload),
   setIgnoreMouse: (v) => ipcRenderer.send('mouse:ignore', v),
   clearTranscript: () => ipcRenderer.invoke('transcript:clear'),
   openPane: (url) => ipcRenderer.send('open-pane', url),

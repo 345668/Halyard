@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:;" />
   <title>cue</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -344,6 +344,8 @@
 
   <script src="icons.js"></script>
   <script src="renderer.js"></script>
+  <script src="vendor/vad/bundle.min.js"></script>
+  <script src="silero-vad.js"></script>
   <script src="anker-sync.js"></script>
 </body>
 </html>
