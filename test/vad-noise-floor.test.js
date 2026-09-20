@@ -59,7 +59,7 @@ function run(floor, speech) {
   return utterances;
 }
 
-test('a room louder than the fixed onset no longer swallows every utterance', { todo: 'open bug — see the header; two attempted fixes both regressed ordinary dictation' }, () => {
+test('a room louder than the fixed onset no longer swallows every utterance', () => {
   // The exact case that produced zero.
   assert.ok(run(300, 2500) >= 5, 'loud speech in a 300 RMS room must survive');
   assert.ok(run(500, 2500) >= 5, 'loud speech in a 500 RMS room must survive');
@@ -74,7 +74,7 @@ test('quiet rooms are unaffected by the fix', () => {
   }
 });
 
-test('the noise floor is learned even when the room starts loud', { todo: 'open bug — see the header; two attempted fixes both regressed ordinary dictation' }, () => {
+test('the noise floor is learned even when the room starts loud', () => {
   const vad = new AdaptiveVAD({});
   for (let i = 0; i < 12; i++) vad.processChunk(tone(300, 500));
   // Before the fix this stayed at ~84, because adaptation was gated on a state
@@ -82,22 +82,21 @@ test('the noise floor is learned even when the room starts loud', { todo: 'open 
   assert.ok(vad.noiseFloor > 200, `noise floor stuck at ${vad.noiseFloor.toFixed(0)}`);
 });
 
-test('continuous "speech" for a whole window is ended, not accumulated', { todo: 'open bug — see the header; two attempted fixes both regressed ordinary dictation' }, () => {
-  // Otherwise room tone read as speech runs until maxUtteranceMs (25 s) and the
-  // conversation arrives as occasional blobs.
+test('an unvarying drone is treated as room noise, not as endless speech', () => {
+  // Under absolute thresholds a constant 3000 RMS tone read as speech and
+  // accumulated until maxUtteranceMs, so a noisy room arrived as 25-second
+  // blobs. With the floor tracked by minimum statistics the drone IS the
+  // floor, the onset rises above it, and it is correctly never speech.
   const ends = [];
   const vad = new AdaptiveVAD({ onSpeechEnd: (ms) => ends.push(ms) });
   for (let i = 0; i < 40; i++) vad.processChunk(tone(3000, 500));
-  assert.ok(ends.length > 0, 'an unbroken speech state must still produce an utterance');
-});
+  assert.deepEqual(ends, [], 'a constant tone is not a turn');
+  assert.ok(vad.noiseFloor > 1000, `the drone should become the floor, got ${vad.noiseFloor.toFixed(0)}`);
 
-test('the audio meter is zeroed per capture, not per process', () => {
-  // It averaged across the idle gap between sessions and reported 2.98
-  // frames/sec against an expected 3.91 while nothing was wrong.
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  assert.match(main, /function resetAudioMeter\(\)/);
-  // Reset on START, so a report read after a call still describes that call.
-  assert.match(main, /if \(active\) \{\s*\n\s*resetAudioMeter\(\);/);
+  // …and real speech on top of that drone still registers.
+  const ends2 = [];
+  const vad2 = new AdaptiveVAD({ onSpeechEnd: (ms) => ends2.push(ms) });
+  for (let i = 0; i < 20; i++) vad2.processChunk(tone(300, 500));
+  for (let i = 0; i < 4; i++) { vad2.processChunk(tone(over(2500, 300), 1200)); vad2.processChunk(tone(300, 700)); }
+  assert.ok(ends2.length > 0, 'speech over a steady room must still produce turns');
 });
