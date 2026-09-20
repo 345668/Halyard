@@ -33,6 +33,18 @@
   const instances = new Map();
   let loadError = null;
 
+  // How long one run of speech may grow before it is released anyway.
+  //
+  // Silero ends an utterance on silence, and continuous narration has none. A
+  // measured capture of a 134-second property tour produced a SINGLE
+  // 100-second utterance: nothing reached the transcriber until the speaker
+  // stopped, so nothing could be answered while it mattered.
+  //
+  // 0 disables the cap, which is the right setting for a notetaker — nothing
+  // is waiting on the audio, and whole segments transcribe better than chunks
+  // cut mid-clause. See docs/ai-notetaker-implementation.md.
+  let maxUtteranceMs = 15000;
+
   /** Float32 [-1,1] to the Int16 PCM the transcribers expect. */
   function toPcm16(float32) {
     const out = new Int16Array(float32.length);
@@ -47,6 +59,11 @@
     if (instances.has(channel)) return true;
     if (loadError) return false; // one failed load is enough; do not retry per channel
     if (!window.vad?.MicVAD) { loadError = 'bundle missing'; return false; }
+    const chunker = window.__utteranceChunker.createChunker({ maxUtteranceMs });
+    const release = (audio, reason) => {
+      if (!audio || !audio.length) return;
+      window.halyard.vadUtterance({ channel, pcm: toPcm16(audio), reason });
+    };
     try {
       const vad = await window.vad.MicVAD.new({
         model: 'v5',
@@ -60,13 +77,24 @@
         getStream: async () => stream,
         startOnLoad: true,
         onSpeechStart: () => {
+          chunker.speechStart();
           window.halyard.vadSpeech({ channel, speaking: true });
         },
+        // Every frame the model scores, speech or not. The chunker keeps a
+        // short pre-roll from this so a capped chunk does not lose the word it
+        // starts on, and releases a chunk when one run of speech has gone on
+        // too long to keep waiting for its silence.
+        onFrameProcessed: (_probabilities, frame) => {
+          const capped = chunker.frame(frame);
+          if (capped) release(capped, 'cap');
+        },
         onSpeechEnd: (audio) => {
-          // A complete utterance, decided by the model rather than by an
-          // energy threshold. Main transcribes it as-is; there is no
-          // segmenter left to fragment it.
-          window.halyard.vadUtterance({ channel, pcm: toPcm16(audio) });
+          // An utterance boundary the model chose. When the run was never
+          // capped this is the model's own segment, padding and all — the
+          // better input. When it was capped, this is only the tail that has
+          // not been sent, because the model's audio covers the whole run and
+          // would transcribe the released part a second time.
+          release(chunker.speechEnd(audio), 'silence');
           window.halyard.vadSpeech({ channel, speaking: false });
         },
         // Fires when a segment was too short to be speech. Reported so a room
@@ -96,6 +124,21 @@
   window.__sileroVad = {
     start,
     stop,
+    /**
+     * Change the cap. Takes effect on the next start(), because a chunker
+     * belongs to a running instance and swapping it mid-utterance would drop
+     * whatever it was holding.
+     *
+     * Set 0 for uninterrupted segments — the notetaker mode described in
+     * docs/ai-notetaker-implementation.md.
+     */
+    setMaxUtteranceMs(ms) {
+      const value = Number(ms);
+      if (!Number.isFinite(value) || value < 0) return false;
+      maxUtteranceMs = value;
+      return true;
+    },
+    get maxUtteranceMs() { return maxUtteranceMs; },
     get active() { return instances.size > 0; },
     get channels() { return [...instances.keys()]; },
     get error() { return loadError; },

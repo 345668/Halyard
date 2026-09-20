@@ -345,6 +345,8 @@
   <script src="icons.js"></script>
   <script src="renderer.js"></script>
   <script src="vendor/vad/bundle.min.js"></script>
+  <!-- Before silero-vad.js, which reads window.__utteranceChunker in start(). -->
+  <script src="utterance-chunker.js"></script>
   <script src="silero-vad.js"></script>
   <script src="anker-sync.js"></script>
 </body>
