@@ -83,18 +83,22 @@ class AdaptiveVAD {
       }
     }
 
-    // …and independently of the state machine, so a room that starts loud can
-    // still be learned. The 20th percentile of a few seconds is speech-free in
-    // any normal conversation: people pause.
+    // Deadlock recovery, and nothing more.
+    //
+    // A first attempt raised the floor from a rolling percentile on EVERY
+    // frame. That fixed the noisy-room deadlock and broke ordinary dictation:
+    // during continuous speech the window is mostly speech, so the floor
+    // drifted up toward it, the onset followed at 2.5x, and only the loudest
+    // syllables crossed. A real capture came back as "Hey", "million.", "is" —
+    // single words where sentences had been.
+    //
+    // So the floor is left alone in normal operation. It is only recomputed
+    // when the state machine is demonstrably stuck: speech reported
+    // continuously for the whole window, which no one does. That is the
+    // signature of room tone above the onset, and the only case the original
+    // bug needed.
     this.recentEnergies.push(energy);
     if (this.recentEnergies.length > this.energyWindow) this.recentEnergies.shift();
-    if (this.recentEnergies.length >= this.energyWindow) {
-      const sorted = [...this.recentEnergies].sort((a, b) => a - b);
-      const percentile = sorted[Math.floor(sorted.length * 0.2)];
-      if (percentile > this.noiseFloor) {
-        this.noiseFloor = Math.min(percentile, this.noiseMaxAdapt);
-      }
-    }
 
     // Dynamic thresholds based on noise floor
     const dynamicOnset = Math.max(this.onsetThreshold, this.noiseFloor * 2.5);
@@ -121,7 +125,12 @@ class AdaptiveVAD {
           // appears to be happening, the onset is below the room and this is
           // room tone being read as speech — end the utterance so the audio is
           // transcribed rather than accumulating until maxUtteranceMs.
-          if (this.speechFrameCount >= this.energyWindow) {
+          if (this.speechFrameCount >= this.energyWindow && this.recentEnergies.length >= this.energyWindow) {
+            // Re-estimate from the quietest fifth of the window before
+            // releasing, or the same deadlock re-forms on the next frame.
+            const sorted = [...this.recentEnergies].sort((a, b) => a - b);
+            const quietest = sorted[Math.floor(sorted.length * 0.2)];
+            if (quietest > this.noiseFloor) this.noiseFloor = Math.min(quietest, this.noiseMaxAdapt);
             this.onSpeechEnd(this.speechFrameCount * this.frameDurationMs);
             this.onVADState('silence');
             this.state = 'silence';
