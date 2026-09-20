@@ -133,3 +133,52 @@ test('the audio meter stays available to catch this class of regression', () => 
   assert.match(main, /framesPerSec/);
   assert.match(main, /expected: \{ framesPerSec: 3\.91/);
 });
+
+// ---- Silero VAD wiring ------------------------------------------------------
+// The header of src/vad.js claimed this integration for a long time without it
+// existing. These assert it is actually wired, on both channels.
+
+test('Silero runs on both channels, each with its own instance', () => {
+  const renderer = stripComments(read('renderer/renderer.js'));
+  assert.match(renderer, /__sileroVad\?\.start\(micStream\)/, 'the mic channel');
+  assert.match(renderer, /__sileroVad\?\.start\(new MediaStream\(tracks\), 'them'\)/, 'the system-audio channel');
+  // One VAD across both streams would report one speaker's pauses as the
+  // other's.
+  assert.match(renderer, /__sileroVad\?\.stop\('you'\)/);
+  assert.match(renderer, /__sileroVad\?\.stop\('them'\)/);
+});
+
+test('it reuses the streams the app already opened', () => {
+  const renderer = stripComments(read('renderer/renderer.js'));
+  // A second getUserMedia is what doubled every audio frame before; the VAD
+  // must never open its own.
+  const vadStarts = [...renderer.matchAll(/__sileroVad\?\.start\(([^)]*)\)/g)].map((m) => m[1]);
+  for (const arg of vadStarts) {
+    assert.doesNotMatch(arg, /getUserMedia|getDisplayMedia/, 'the VAD must reuse an existing stream');
+  }
+});
+
+test('assets are local, because the CSP forbids a CDN and the app works offline', () => {
+  const vad = read('renderer/silero-vad.js');
+  assert.match(vad, /new URL\('vendor\/vad\/', window\.location\.href\)/,
+    'onnxruntime resolves its loader with import(); a bare specifier fails');
+  assert.match(vad, /baseAssetPath: BASE/);
+  assert.match(vad, /onnxWASMBasePath: BASE/);
+  assert.doesNotMatch(vad, /https?:\/\/(?!.*localhost)/, 'no remote asset fetches');
+});
+
+test('a failed model load falls back instead of breaking the call', () => {
+  const vad = read('renderer/silero-vad.js');
+  assert.match(vad, /catch \(error\)/);
+  assert.match(vad, /falling back to energy VAD/);
+  const main = read('main.js');
+  // Main only stands the energy VAD down once a real utterance arrives.
+  assert.match(main, /if \(!sileroActive\) \{\s*\n\s*sileroActive = true;/);
+});
+
+test('a finished utterance bypasses the segmenter that would re-cut it', () => {
+  // push() feeds the internal energy-VAD segmenter, which silently dropped
+  // every utterance Silero had already segmented.
+  assert.match(read('src/local-whisper-transcriber.js'), /pushUtterance\(channel, pcm\) \{\s*\n\s*this\._enqueue\(channel, pcm\);/);
+  assert.match(read('main.js'), /localWhisperTranscriber\.pushUtterance/);
+});

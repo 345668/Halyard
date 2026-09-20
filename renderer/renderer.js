@@ -701,7 +701,7 @@
       micWorklet = null;
     }
     if (audioCtx) { audioCtx.close(); audioCtx = null; }
-    window.__sileroVad?.stop();
+    window.__sileroVad?.stop('you');
     if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
   }
 
@@ -733,6 +733,10 @@
       }
       sysStream = stream;
       sysCtx = new AudioContext({ sampleRate: 16000 });
+
+      // Independent of how the PCM is captured below: Silero needs the stream,
+      // not the worklet, so the ScriptProcessor fallback is covered as well.
+      window.__sileroVad?.start(new MediaStream(tracks), 'them');
 
       // Use AudioWorklet for system audio too
       try {
@@ -768,6 +772,7 @@
     }
   }
   function stopSystemAudio() {
+    window.__sileroVad?.stop('them');
     if (sysWorklet) {
       if (sysWorklet._legacy) {
         sysWorklet.proc.disconnect(); sysWorklet.proc.onaudioprocess = null;

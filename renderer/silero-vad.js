@@ -27,7 +27,10 @@
   // valid module specifier — it fails with "Failed to resolve module
   // specifier" and takes the whole backend down with it.
   const BASE = new URL('vendor/vad/', window.location.href).href;
-  let vad = null;
+  // One model instance per channel. They are independent streams — your
+  // microphone and the meeting's audio — and a single VAD fed both would
+  // report one speaker's pauses as the other's.
+  const instances = new Map();
   let loadError = null;
 
   /** Float32 [-1,1] to the Int16 PCM the transcribers expect. */
@@ -40,11 +43,12 @@
     return out.buffer;
   }
 
-  async function start(stream) {
-    if (vad || loadError) return !!vad;
+  async function start(stream, channel = 'you') {
+    if (instances.has(channel)) return true;
+    if (loadError) return false; // one failed load is enough; do not retry per channel
     if (!window.vad?.MicVAD) { loadError = 'bundle missing'; return false; }
     try {
-      vad = await window.vad.MicVAD.new({
+      const vad = await window.vad.MicVAD.new({
         model: 'v5',
         // Local only. The CSP is script-src 'self' and the app must work
         // offline; a CDN default would fail both.
@@ -56,34 +60,44 @@
         getStream: async () => stream,
         startOnLoad: true,
         onSpeechStart: () => {
-          window.cue.vadSpeech({ channel: 'you', speaking: true });
+          window.cue.vadSpeech({ channel, speaking: true });
         },
         onSpeechEnd: (audio) => {
           // A complete utterance, decided by the model rather than by an
           // energy threshold. Main transcribes it as-is; there is no
           // segmenter left to fragment it.
-          window.cue.vadUtterance({ channel: 'you', pcm: toPcm16(audio) });
-          window.cue.vadSpeech({ channel: 'you', speaking: false });
+          window.cue.vadUtterance({ channel, pcm: toPcm16(audio) });
+          window.cue.vadSpeech({ channel, speaking: false });
         },
         // Fires when a segment was too short to be speech. Reported so a room
         // that constantly misfires is visible rather than silently noisy.
-        onVADMisfire: () => window.cue.vadSpeech({ channel: 'you', speaking: false, misfire: true }),
+        onVADMisfire: () => window.cue.vadSpeech({ channel, speaking: false, misfire: true }),
       });
-      cue.log('silero VAD active (v5, local wasm)');
+      instances.set(channel, vad);
+      cue.log(`silero VAD active on "${channel}" (v5, local wasm)`);
       return true;
     } catch (error) {
       loadError = error?.message || String(error);
       // Not fatal: main keeps its energy VAD, which is worse but is what the
       // app shipped with. A failed model load must not cost the user the call.
-      cue.log('silero VAD unavailable, falling back to energy VAD: ' + loadError);
+      cue.log(`silero VAD unavailable on "${channel}", falling back to energy VAD: ` + loadError);
       return false;
     }
   }
 
-  function stop() {
-    try { vad?.pause(); } catch { /* already gone */ }
-    vad = null;
+  function stop(channel) {
+    const targets = channel ? [channel] : [...instances.keys()];
+    for (const key of targets) {
+      try { instances.get(key)?.pause(); } catch { /* already gone */ }
+      instances.delete(key);
+    }
   }
 
-  window.__sileroVad = { start, stop, get active() { return !!vad; }, get error() { return loadError; } };
+  window.__sileroVad = {
+    start,
+    stop,
+    get active() { return instances.size > 0; },
+    get channels() { return [...instances.keys()]; },
+    get error() { return loadError; },
+  };
 })();
