@@ -22,6 +22,14 @@ const { UtteranceSegmenter } = require('../src/utterance-segmenter');
 // there is no way to test this change before shipping it to a live call. The
 // next attempt needs recorded WAV fixtures of real speech in real rooms, not
 // generated tone. Marked todo rather than deleted so the measurement survives.
+//
+// 2026-09-20: that harness now exists — scripts/vad-bench.mjs, measured against
+// real room impulse responses and recorded noise. See
+// docs/vad-evaluation-2026-09-20.md. It says the problem is larger than these
+// tests assume: most clips produce NO utterance boundary at all, at every SNR
+// including a quiet room, and fixed absolute thresholds cannot separate speech
+// from room tone across normal microphone levels. The recommendation is to
+// replace the energy VAD rather than tune it.
 
 function tone(rms, ms) {
   const n = Math.floor(16000 * ms / 1000);
