@@ -60,27 +60,27 @@
         getStream: async () => stream,
         startOnLoad: true,
         onSpeechStart: () => {
-          window.cue.vadSpeech({ channel, speaking: true });
+          window.halyard.vadSpeech({ channel, speaking: true });
         },
         onSpeechEnd: (audio) => {
           // A complete utterance, decided by the model rather than by an
           // energy threshold. Main transcribes it as-is; there is no
           // segmenter left to fragment it.
-          window.cue.vadUtterance({ channel, pcm: toPcm16(audio) });
-          window.cue.vadSpeech({ channel, speaking: false });
+          window.halyard.vadUtterance({ channel, pcm: toPcm16(audio) });
+          window.halyard.vadSpeech({ channel, speaking: false });
         },
         // Fires when a segment was too short to be speech. Reported so a room
         // that constantly misfires is visible rather than silently noisy.
-        onVADMisfire: () => window.cue.vadSpeech({ channel, speaking: false, misfire: true }),
+        onVADMisfire: () => window.halyard.vadSpeech({ channel, speaking: false, misfire: true }),
       });
       instances.set(channel, vad);
-      cue.log(`silero VAD active on "${channel}" (v5, local wasm)`);
+      halyard.log(`silero VAD active on "${channel}" (v5, local wasm)`);
       return true;
     } catch (error) {
       loadError = error?.message || String(error);
       // Not fatal: main keeps its energy VAD, which is worse but is what the
       // app shipped with. A failed model load must not cost the user the call.
-      cue.log(`silero VAD unavailable on "${channel}", falling back to energy VAD: ` + loadError);
+      halyard.log(`silero VAD unavailable on "${channel}", falling back to energy VAD: ` + loadError);
       return false;
     }
   }

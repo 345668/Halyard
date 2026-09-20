@@ -1,5 +1,16 @@
 const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, safeStorage } = require('electron');
 const { randomUUID } = require('node:crypto');
+
+// Before anything resolves a path. app.getPath('userData') is derived from the
+// app's name, and this used to be set inside whenReady() — long after
+// src/store.js had already computed where to read settings from, so a dev run
+// stored data under the package name while the menu bar said something else.
+// Setting it here makes the two agree, in a dev run and a packaged build alike,
+// and gives the migration below a stable destination.
+app.setName('Halyard');
+const { migrateLegacyUserData } = require('./src/user-data-migration');
+migrateLegacyUserData({ userDataPath: app.getPath('userData') });
+
 const { createAnkerSync, MAX_TRANSCRIPT } = require('./src/anker-sync');
 const { createCaptureBuffer } = require('./src/capture-buffer');
 const path = require('path');
@@ -32,7 +43,7 @@ const { locateWhisperRuntime } = require('./src/whisper-runtime');
 const { LocalWhisperTranscriber } = require('./src/local-whisper-transcriber');
 
 let win = null;
-// Which global shortcuts cue actually holds. `globalShortcut.register` returns
+// Which global shortcuts Halyard actually holds. `globalShortcut.register` returns
 // false when another application already owns the combination, and nothing used
 // to look at that — so the only symptom was a key that did nothing. Iris reads
 // this and can say which key is taken instead of guessing from a screenshot.
@@ -71,8 +82,8 @@ function envInt(name, fallback, min, max) {
   const raw = Number.parseInt(process.env[name] || '', 10);
   return Number.isFinite(raw) && raw >= min && raw <= max ? raw : fallback;
 }
-const MAX_TRANSCRIPT_TURNS = envInt('CUE_MAX_TRANSCRIPT_TURNS', 200, 4, 5000); // ~30–40 minutes at normal pace
-const FOLD_DELAY_MS = envInt('CUE_FOLD_DELAY_MS', 20000, 1000, 600000); // fold during a lull, not between a question and its answer
+const MAX_TRANSCRIPT_TURNS = envInt('HALYARD_MAX_TRANSCRIPT_TURNS', 200, 4, 5000); // ~30–40 minutes at normal pace
+const FOLD_DELAY_MS = envInt('HALYARD_FOLD_DELAY_MS', 20000, 1000, 600000); // fold during a lull, not between a question and its answer
 const FLUSH_MS = 900;
 const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
 const MIN_BYTES = Math.floor(16000 * 2 * 0.12); // ~0.12s
@@ -276,13 +287,13 @@ function createWindow() {
   // Fix 2: Only call setContentProtection if the OS supports it.
   // On Windows, WDA_EXCLUDEFROMCAPTURE requires build 19041+ (Windows 10 May 2020 Update).
   // On older builds we skip it silently to avoid a no-op and send a warning to the renderer.
-  const shouldProtect = !process.env.CUE_NO_PROTECT;
+  const shouldProtect = !process.env.HALYARD_NO_PROTECT;
   if (shouldProtect) {
     if (WIN_SUPPORTS_CONTENT_PROTECTION) {
       win.setContentProtection(true);
     } else {
       // Will notify the renderer after it loads
-      console.log(`[cue] Windows build ${WIN_BUILD} < 19041 — setContentProtection not supported. Window may appear in screen shares.`);
+      console.log(`[halyard] Windows build ${WIN_BUILD} < 19041 — setContentProtection not supported. Window may appear in screen shares.`);
     }
   }
 
@@ -316,7 +327,7 @@ function createWindow() {
     }
   });
   win.webContents.on('render-process-gone', (_e, d) => {
-    console.log('[cue] renderer gone', JSON.stringify(d));
+    console.log('[halyard] renderer gone', JSON.stringify(d));
     recordEvent({ level: 'fatal', event: 'renderer_gone', code: d && d.reason, msg: 'renderer process ended: ' + JSON.stringify(d), frame: 'BrowserWindow' });
   });
 }
@@ -422,7 +433,7 @@ async function fallBackToLocal(provider, reason) {
 function handleSttError(err, settings) {
   console.log('[stt] error', err.provider, err.status, err.code, err.message);
   // Recorded before the early return, because the second and hundredth
-  // occurrence still tell you the state cue is stuck in.
+  // occurrence still tell you the state Halyard is stuck in.
   recordEvent({
     level: 'error',
     event: 'stt_rejected',
@@ -541,8 +552,8 @@ function routeAudio(channel, pcmBuffer) {
 
 // -------- capture toggle --------
 // Mic + system audio are both captured in the RENDERER (getUserMedia for the mic,
-// getDisplayMedia loopback for system audio) so they run inside cue's own process
-// and use cue's own Screen-Recording grant — no separate helper binary to authorize.
+// getDisplayMedia loopback for system audio) so they run inside Halyard's own process
+// and use Halyard's own Screen-Recording grant — no separate helper binary to authorize.
 async function setCapturing(active) {
   if (active === state.capturing) return state.capturing;
 
@@ -554,7 +565,7 @@ async function setCapturing(active) {
       try {
         await startLocalWhisper(settings);
         state.capturing = true;
-        console.log('[cue] capture started, mode: local');
+        console.log('[halyard] capture started, mode: local');
         send('capture:state', { active: true, streaming: false, mode: 'local' });
         return true;
       } catch (error) {
@@ -578,7 +589,7 @@ async function setCapturing(active) {
     if (!streaming) {
       startFlushLoop();
     }
-    console.log('[cue] capture started, mode:', streaming ? 'streaming' : 'batch');
+    console.log('[halyard] capture started, mode:', streaming ? 'streaming' : 'batch');
     send('capture:state', { active: true, streaming: streamingMode, mode: streaming ? 'streaming' : 'batch' });
     return true;
   }
@@ -644,9 +655,9 @@ async function runFeature(mode, userText) {
       catch (e) {
         recordEvent({ level: 'error', event: 'screen_capture_failed', msg: e && e.message ? e.message : String(e), frame: 'captureScreenshot', context: { mode } });
         const message = process.platform === 'darwin'
-          ? 'Screen capture needs permission — grant Screen Recording to cue in System Settings.'
+          ? 'Screen capture needs permission — grant Screen Recording to Halyard in System Settings.'
           : process.platform === 'win32'
-            ? 'Screen capture failed. Make sure cue is not blocked by Windows privacy or security software, then try again.'
+            ? 'Screen capture failed. Make sure Halyard is not blocked by Windows privacy or security software, then try again.'
             : 'Screen capture failed. Check your desktop capture permissions, then try again.';
         send('status', { message });
       }
@@ -820,7 +831,7 @@ for (const [channel, handler] of Object.entries({
 })) ipcMain.handle(channel, (event, input) => { requireAnkerSender(event); return handler(input); });
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 // Audio-path counters. The renderer cannot be instrumented from outside —
-// window.cue is a frozen contextBridge object — so the only honest place to
+// window.halyard is a frozen contextBridge object — so the only honest place to
 // measure what actually arrives is here, at the receiving end.
 const audioMeter = { you: { frames: 0, bytes: 0 }, them: { frames: 0, bytes: 0 }, startedAt: 0 };
 function meterAudio(channel, arrayBuffer) {
@@ -870,7 +881,7 @@ ipcMain.on('vad:utterance', async (_e, payload) => {
   if (pcm.length < 3200) return; // under ~100 ms is not a turn
   if (!sileroActive) {
     sileroActive = true;
-    console.log('[cue] Silero VAD is driving segmentation; energy VAD stood down');
+    console.log('[halyard] Silero VAD is driving segmentation; energy VAD stood down');
   }
   meterAudio(channel, payload.pcm);
   try {
@@ -891,7 +902,7 @@ ipcMain.on('vad:utterance', async (_e, payload) => {
     if (result.error) { handleSttError(result.error, settings); return; }
     if (result.text && result.text.trim()) publishTranscript(channel, result.text);
   } catch (error) {
-    console.log('[cue] utterance transcription failed', error && error.message);
+    console.log('[halyard] utterance transcription failed', error && error.message);
   }
 });
 
@@ -1053,7 +1064,7 @@ function launchApp() {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowMedia(permission));
 
   // System-audio loopback for getDisplayMedia: hand back a screen source with 'loopback'
-  // audio so the renderer can capture what's playing (Zoom/Meet) using cue's own grant.
+  // audio so the renderer can capture what's playing (Zoom/Meet) using Halyard's own grant.
   session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
     desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
       if (!sources.length) return callback();
@@ -1086,9 +1097,9 @@ function launchApp() {
 
 // -------- lifecycle --------
 app.whenReady().then(async () => {
-  app.setName('Anker Call Intelligence');
+  // setName now runs at the top of this file, before userData is resolved.
   if (isWindows) {
-    process.title = 'Anker Call Intelligence';
+    process.title = 'Halyard';
   }
 
   if (isMac) {

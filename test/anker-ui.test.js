@@ -21,8 +21,8 @@ test('every element the Anker renderer reaches for exists in the markup', () => 
   assert.deepEqual(missing, [], `ids not in index.html: ${missing.join(', ')}`);
 });
 
-test('every window.cue method the Anker renderer calls is exposed by preload', () => {
-  const used = [...new Set([...script.matchAll(/window\.cue\.([A-Za-z0-9_]+)/g)].map(m => m[1]))];
+test('every window.halyard method the Anker renderer calls is exposed by preload', () => {
+  const used = [...new Set([...script.matchAll(/window\.halyard\.([A-Za-z0-9_]+)/g)].map(m => m[1]))];
   const missing = used.filter(name => !new RegExp(`\\b${name}:`).test(preload));
   assert.deepEqual(missing, [], `not exposed in preload.js: ${missing.join(', ')}`);
   assert.ok(used.includes('ankerAsk') && used.includes('ankerLiveAssist'), 'live assist should be wired');

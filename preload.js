@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const platform = process.platform;
 
-contextBridge.exposeInMainWorld('cue', {
+contextBridge.exposeInMainWorld('halyard', {
   platform,
   ankerStatus: () => ipcRenderer.invoke('anker:status'),
   ankerConnect: token => ipcRenderer.invoke('anker:connect', token),
@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('cue', {
   platformInfo: () => ipcRenderer.invoke('platform:info'),
   ask: (payload) => ipcRenderer.send('ask', payload),
   captureToggle: () => ipcRenderer.invoke('capture:toggle').catch((err) => {
-    console.error('[cue] captureToggle error', err);
+    console.error('[halyard] captureToggle error', err);
     return false;
   }),
   captureState: () => ipcRenderer.invoke('capture:state'),

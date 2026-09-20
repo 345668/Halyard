@@ -27,10 +27,10 @@ const canNotarize =
 
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
-  appId: "com.cue.overlay",
+  appId: "com.anker.halyard",
   // Display name: Finder, the menu bar, the installer shortcut. It contains
   // spaces deliberately and must NOT reach a filename.
-  productName: "Anker Call Intelligence",
+  productName: "Halyard",
   asar: false,
   publish: null,
   // Interpolating ${productName} here produced
@@ -39,7 +39,7 @@ module.exports = {
   // lib/calls/releases.ts, which rejects spaces — so no built artifact could
   // ever be registered for download. A URL-safe slug keeps the two in step;
   // see the manifest-compatibility test in test/build-config.test.js.
-  artifactName: "anker-call-intelligence-${version}-${os}-${arch}.${ext}",
+  artifactName: "halyard-${version}-${os}-${arch}.${ext}",
   // An allowlist, so anything new has to be added here or it simply is not in
   // the shipped app — and the only symptom is a require() that throws at
   // launch, in a build that ran fine from source.
@@ -63,10 +63,10 @@ module.exports = {
     extendInfo: {
       LSUIElement: true,
       NSMicrophoneUsageDescription:
-        "cue transcribes your microphone so it can help you in conversations.",
-      NSCameraUsageDescription: "cue does not use the camera.",
+        "Halyard transcribes your microphone so it can help you in conversations.",
+      NSCameraUsageDescription: "Halyard does not use the camera.",
       NSAudioCaptureUsageDescription:
-        "cue captures system audio to transcribe the other participant in a call.",
+        "Halyard captures system audio to transcribe the other participant in a call.",
     },
   },
   win: {
@@ -75,7 +75,7 @@ module.exports = {
     // this one also dropped ${version}, so Windows releases were unversioned
     // as well as unusable.
   },
-  // A per-user install with a visible directory step: cue is a personal overlay,
+  // A per-user install with a visible directory step: Halyard is a personal overlay,
   // not a machine-wide service, so it should never need an elevation prompt.
   nsis: {
     oneClick: false,

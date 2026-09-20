@@ -37,4 +37,4 @@ class CueAudioProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor('cue-audio-processor', CueAudioProcessor);
+registerProcessor('Halyard-audio-processor', CueAudioProcessor);

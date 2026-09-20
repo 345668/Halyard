@@ -84,7 +84,7 @@ if (fs.existsSync(entitlements)) {
 // after a release makes the new version a DIFFERENT app: the old one is left
 // installed, and nothing migrates.
 const appId = (fs.readFileSync(path.join(ROOT, 'electron-builder.cjs'), 'utf8').match(/appId:\s*"([^"]+)"/) || [])[1];
-if (appId && appId.startsWith('com.cue')) {
+if (appId && appId.startsWith('com.Halyard')) {
   warn('appId', `still "${appId}" while productName is "Anker Call Intelligence"`,
     'settle this BEFORE the first signed release — changing it afterwards strands every install');
 } else if (appId) {

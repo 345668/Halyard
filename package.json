@@ -1,9 +1,9 @@
 {
-  "name": "cue",
+  "name": "halyard",
   "version": "0.2.2",
-  "description": "Open-source cross-platform invisible AI overlay — three separate inputs (screen, mic, system audio) into an LLM. A Cluely-style copilot for meetings and coding problems.",
+  "description": "Halyard — Anker call intelligence: real-time transcription, a rolling brief of the whole conversation, and answers while you are still in it. Three separate inputs (screen, mic, system audio), your own AI keys, nothing hosted.",
   "license": "GPL-3.0-or-later",
-  "author": "cue",
+  "author": "Anker",
   "main": "main.js",
   "scripts": {
     "start": "electron .",

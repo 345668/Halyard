@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const pkg = require('../package.json');
 
-// Regression test for the actual incident behind the "cue is damaged and
+// Regression test for the actual incident behind the "Halyard is damaged and
 // can't be opened" bug reports: package.json used to carry its own legacy
 // "build" field (mac.identity: null, no publish config). electron-builder
 // picked that up INSTEAD OF electron-builder.cjs, so every release —
@@ -110,11 +110,30 @@ test('every built artifact name is accepted by Anker\'s release manifest', () =>
   }
 });
 
-test('productName keeps its spaces — it is the display name, not a filename', () => {
+test('productName is the display name and never reaches a filename', () => {
   const config = require('../electron-builder.cjs');
-  assert.equal(config.productName, 'Anker Call Intelligence');
+  assert.equal(config.productName, 'Halyard');
+  // "Anker Call Intelligence" contained spaces, which is legal in a display
+  // name and fatal in an artifact filename. Halyard has none, so that bug
+  // cannot recur by accident — but the separation is what this guards, not
+  // the absence of spaces in today's name.
   assert.ok(!/\$\{productName\}/.test(config.artifactName),
     'artifactName must not interpolate productName; use the URL-safe slug');
+});
+
+test('the bundle identifier matches the one the app link reports', () => {
+  // appId is how macOS and Windows recognise the app across upgrades. It was
+  // com.cue.overlay, inherited from the upstream clone, and was settled before
+  // the first signed release for exactly that reason: changing it afterwards
+  // strands every existing install. src/applink.js reports it to an assistant
+  // asking what app it is talking to, so a drift between the two would have
+  // the app misidentifying itself with no other symptom.
+  const config = require('../electron-builder.cjs');
+  assert.equal(config.appId, 'com.anker.halyard');
+  const applink = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'src', 'applink.js'), 'utf8');
+  assert.ok(applink.includes(`'${config.appId}'`),
+    `src/applink.js does not report appId ${config.appId}`);
 });
 
 test('Electron stays on a supported major', () => {

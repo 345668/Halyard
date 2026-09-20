@@ -1,7 +1,7 @@
 // Simple JSON-file settings store (avoids native modules so `npm install` stays clean).
 //
 // Provider API keys are the exception: they live encrypted in provider-keys.enc
-// through the OS credential store, never in cue-data.json. getSettings() still
+// through the OS credential store, never in halyard-data.json. getSettings() still
 // returns them under `apiKeys` and setSettings() still accepts them there, so
 // every caller is unchanged — only the location on disk differs.
 const fs = require('fs');
@@ -10,7 +10,7 @@ const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./openai-compatible');
 const { createProviderKeys } = require('./provider-keys');
 
-const FILE = path.join(app.getPath('userData'), 'cue-data.json');
+const FILE = path.join(app.getPath('userData'), 'halyard-data.json');
 const KEYS_FILE = path.join(app.getPath('userData'), 'provider-keys.enc');
 
 const providerKeys = createProviderKeys({ file: KEYS_FILE, safeStorage });
@@ -96,7 +96,7 @@ function deepMerge(base, over) {
 }
 
 /**
- * One-time move of plaintext keys out of cue-data.json.
+ * One-time move of plaintext keys out of halyard-data.json.
  *
  * Ordering matters: the encrypted copy is written and confirmed BEFORE the
  * plaintext is scrubbed, so an interruption or a locked credential store can
