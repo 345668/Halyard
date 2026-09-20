@@ -547,6 +547,7 @@ async function setCapturing(active) {
   if (active === state.capturing) return state.capturing;
 
   if (active) {
+    resetAudioMeter();
     sttDisabled = false; // reset on re-enable
     const settings = store.getSettings();
     if ((settings.sttProvider || 'auto') === 'local') {
@@ -825,6 +826,14 @@ function meterAudio(channel, arrayBuffer) {
   if (!audioMeter.startedAt) audioMeter.startedAt = Date.now();
   audioMeter[channel].frames += 1;
   audioMeter[channel].bytes += (arrayBuffer && arrayBuffer.byteLength) || 0;
+}
+/** Zeroed when capture starts, or the rate is averaged over the idle minutes
+ *  between sessions and reads as a regression that is not there — it showed
+ *  2.98 frames/sec against an expected 3.91 while the audio path was fine. */
+function resetAudioMeter() {
+  audioMeter.you = { frames: 0, bytes: 0 };
+  audioMeter.them = { frames: 0, bytes: 0 };
+  audioMeter.startedAt = 0;
 }
 function audioMeterReport() {
   const seconds = audioMeter.startedAt ? (Date.now() - audioMeter.startedAt) / 1000 : 0;
