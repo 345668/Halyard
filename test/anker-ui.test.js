@@ -171,9 +171,17 @@ test('a failed model load falls back instead of breaking the call', () => {
   const vad = read('renderer/silero-vad.js');
   assert.match(vad, /catch \(error\)/);
   assert.match(vad, /falling back to energy VAD/);
+
+  // This used to assert that main stood the energy VAD down on the first
+  // utterance to arrive. That was the bug, not the contract: a channel whose
+  // speech never pauses produces no utterance, so the fallback ran the whole
+  // call. A channel is model-driven when the model attached to it, and the
+  // energy path keeps every channel that did not.
   const main = read('main.js');
-  // Main only stands the energy VAD down once a real utterance arrives.
-  assert.match(main, /if \(!sileroActive\) \{\s*\n\s*sileroActive = true;/);
+  assert.match(main, /ipcMain\.on\('vad:attached'/);
+  assert.match(main, /sileroChannels\.add\(channel\)/);
+  assert.match(main, /ipcMain\.on\('vad:detached'/,
+    'a channel that loses the model must return to the energy path, not to nothing');
 });
 
 test('a finished utterance bypasses the segmenter that would re-cut it', () => {
@@ -181,4 +189,31 @@ test('a finished utterance bypasses the segmenter that would re-cut it', () => {
   // every utterance Silero had already segmented.
   assert.match(read('src/local-whisper-transcriber.js'), /pushUtterance\(channel, pcm\) \{\s*\n\s*this\._enqueue\(channel, pcm\);/);
   assert.match(read('main.js'), /localWhisperTranscriber\.pushUtterance/);
+});
+
+test('both audio channels are gated on Silero, not just the microphone', () => {
+  // system:pcm had no gate at all, so once Silero attached to `them` that
+  // audio reached the transcriber twice — once as a model-segmented utterance
+  // and once re-segmented by the energy path. It is visible in a real capture
+  // as a Them block ending with the sentence the next one opens with.
+  const main = read('main.js')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+  assert.match(main, /sileroOwns\('you'\)/, 'the microphone channel must be gated');
+  assert.match(main, /sileroOwns\('them'\)/, 'the system-audio channel must be gated too');
+  assert.ok(!/\bsileroActive\b/.test(main),
+    'the single process-wide flag cannot express one channel being model-driven and the other not');
+});
+
+test('the renderer tells main when a channel gains or loses the model', () => {
+  // Inferring it from the first utterance fails exactly when it matters: 133
+  // seconds of continuous speech raised no boundary, so the flag never set and
+  // the energy VAD ran the whole call with nothing to say so.
+  const silero = read('renderer/silero-vad.js');
+  const preload = read('preload.js');
+  assert.match(silero, /vadAttached\(\{\s*channel\s*\}\)/);
+  assert.match(silero, /vadDetached\(\{\s*channel:\s*key\s*\}\)/);
+  for (const name of ['vadAttached', 'vadDetached']) {
+    assert.ok(new RegExp(`\\b${name}:`).test(preload), `${name} is not exposed by preload`);
+  }
 });

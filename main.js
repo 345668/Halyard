@@ -612,7 +612,7 @@ async function setCapturing(active) {
   // starts on the user's chosen provider again, rather than silently inheriting
   // local because an earlier call had a bad minute.
   localFallbackEngaged = false;
-  sileroActive = false;
+  sileroChannels.clear();
   briefFolder.reset();
   stopFlushLoop();
   stopStreamingSTT();
@@ -924,11 +924,49 @@ function audioMeterReport() {
   };
 }
 
-// Whether Silero is deciding boundaries. Set by the first utterance that
-// arrives; until then the energy path runs, so a failed model load costs
-// nothing. Cleared per capture so a session that loses the model does not stay
-// silently degraded for the rest of the process.
-let sileroActive = false;
+// Which channels Silero is deciding boundaries for.
+//
+// This was a single boolean set by the first utterance to arrive, and both
+// halves of that were wrong.
+//
+// Per process rather than per channel: `system:pcm` had no gate at all, so
+// once Silero attached to `them` its audio went to the transcriber twice —
+// once as a model-segmented utterance and once re-segmented by the energy
+// path. The duplication is visible in a real capture, where a Them block ends
+// with the sentence the next block opens with.
+//
+// Set on the first utterance rather than on attachment: when speech never
+// pauses, Silero raises no boundary, so the flag never set and the energy VAD
+// ran the whole call. Measured: 133 seconds of continuous audio on `you`,
+// silentFrames 0, zero Silero utterances, five transcriptions — all from the
+// fallback, with nothing to say the better VAD had stood by unused.
+//
+// Attachment is the honest signal: the renderer says when a model is running
+// on a channel, and only that channel stops using the energy path. Cleared per
+// capture so a session that loses the model does not stay degraded for the
+// rest of the process.
+const sileroChannels = new Set();
+
+/** True when the model owns this channel's boundaries and the energy path must
+ *  not also segment it. Streaming providers are exempt: they want continuous
+ *  audio rather than segments. */
+function sileroOwns(channel) {
+  return sileroChannels.has(channel) && !streamingMode;
+}
+
+ipcMain.on('vad:attached', (_e, payload) => {
+  const channel = payload?.channel === 'them' ? 'them' : 'you';
+  if (sileroChannels.has(channel)) return;
+  sileroChannels.add(channel);
+  console.log(`[halyard] Silero VAD is driving segmentation on "${channel}"; energy VAD stood down`);
+});
+
+ipcMain.on('vad:detached', (_e, payload) => {
+  const channel = payload?.channel === 'them' ? 'them' : 'you';
+  if (sileroChannels.delete(channel)) {
+    console.log(`[halyard] Silero VAD released "${channel}"; energy VAD is segmenting again`);
+  }
+});
 
 ipcMain.on('vad:speech', (_e, payload) => {
   if (!state.capturing) return;
@@ -944,9 +982,12 @@ ipcMain.on('vad:utterance', async (_e, payload) => {
   const channel = payload.channel === 'them' ? 'them' : 'you';
   const pcm = Buffer.from(payload.pcm);
   if (pcm.length < 3200) return; // under ~100 ms is not a turn
-  if (!sileroActive) {
-    sileroActive = true;
-    console.log('[halyard] Silero VAD is driving segmentation; energy VAD stood down');
+  // Belt and braces: an utterance can only come from an attached model, so if
+  // the attach signal was somehow missed this channel still stops being
+  // double-segmented.
+  if (!sileroChannels.has(channel)) {
+    sileroChannels.add(channel);
+    console.log(`[halyard] Silero VAD is driving segmentation on "${channel}" (inferred from an utterance)`);
   }
   meterUtterance(channel, pcm.length);
   try {
@@ -976,10 +1017,16 @@ ipcMain.on('mic:pcm', (_e, arrayBuffer) => {
   meterAudio('you', arrayBuffer);
   // Once Silero is driving, the raw stream is only needed by the streaming
   // providers, which want continuous audio rather than segments.
-  if (sileroActive && !streamingMode) return;
+  if (sileroOwns('you')) return;
   routeAudio('you', arrayBuffer);
 });
-ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) { meterAudio('them', arrayBuffer); routeAudio('them', arrayBuffer); } });
+ipcMain.on('system:pcm', (_e, arrayBuffer) => {
+  if (!state.capturing) return;
+  meterAudio('them', arrayBuffer);
+  // Same gate as the microphone. Without it this channel was segmented twice.
+  if (sileroOwns('them')) return;
+  routeAudio('them', arrayBuffer);
+});
 ipcMain.on('mouse:ignore', (_e, v) => { if (win) win.setIgnoreMouseEvents(!!v, { forward: true }); });
 ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });
 ipcMain.on('app:quit', () => app.quit());

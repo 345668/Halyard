@@ -102,6 +102,10 @@
         onVADMisfire: () => window.halyard.vadSpeech({ channel, speaking: false, misfire: true }),
       });
       instances.set(channel, vad);
+      // Tell main the model owns this channel now. Waiting for the first
+      // utterance to imply it meant that continuous speech — which raises no
+      // boundary at all — left the energy VAD segmenting the whole call.
+      window.halyard.vadAttached({ channel });
       halyard.log(`silero VAD active on "${channel}" (v5, local wasm)`);
       return true;
     } catch (error) {
@@ -118,6 +122,9 @@
     for (const key of targets) {
       try { instances.get(key)?.pause(); } catch { /* already gone */ }
       instances.delete(key);
+      // Hand the channel back, so a capture that loses the model falls to the
+      // energy path rather than to nothing.
+      try { window.halyard.vadDetached({ channel: key }); } catch { /* window gone */ }
     }
   }
 

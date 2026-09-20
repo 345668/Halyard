@@ -32,6 +32,11 @@ contextBridge.exposeInMainWorld('halyard', {
   // utterances rather than a stream it has to segment itself.
   vadUtterance: (payload) => ipcRenderer.send('vad:utterance', payload),
   vadSpeech: (payload) => ipcRenderer.send('vad:speech', payload),
+  // Which channels the model owns. Main uses these to stand the energy VAD
+  // down per channel, rather than inferring it from the first utterance — a
+  // signal that never arrives when speech does not pause.
+  vadAttached: (payload) => ipcRenderer.send('vad:attached', payload),
+  vadDetached: (payload) => ipcRenderer.send('vad:detached', payload),
   setIgnoreMouse: (v) => ipcRenderer.send('mouse:ignore', v),
   clearTranscript: () => ipcRenderer.invoke('transcript:clear'),
   openPane: (url) => ipcRenderer.send('open-pane', url),
