@@ -5,6 +5,7 @@ const { OPTIONAL_API_KEY_PLACEHOLDER } = require('../src/openai-compatible');
 
 let capturedClientOptions = null;
 let capturedCompletionRequest = null;
+let capturedRequestOptions = null;
 const originalModuleLoad = Module._load;
 
 Module._load = function loadWithOpenAIStub(request, parent, isMain) {
@@ -14,7 +15,8 @@ Module._load = function loadWithOpenAIStub(request, parent, isMain) {
         capturedClientOptions = clientOptions;
         this.chat = {
           completions: {
-            create: async (completionRequest) => {
+            create: async (completionRequest, requestOptions) => {
+              capturedRequestOptions = requestOptions;
               capturedCompletionRequest = completionRequest;
               return [{ choices: [{ delta: { content: 'ok' } }] }];
             }
@@ -367,4 +369,12 @@ test('createLLM: leaves a user-chosen current Gemini model alone', () => {
     models: { gemini: { fast: 'gemini-3.5-flash', smart: 'gemini-3.5-flash' } }
   }));
   assert.equal(llm.model, 'gemini-3.5-flash');
+});
+
+
+test('streams pass cancellation to the provider SDK', async () => {
+  const controller = new AbortController();
+  const llm = createLLM(createCustomSettings());
+  await llm.stream({ system: 'Meeting notes', turns: [{ role: 'user', text: 'hello' }], onToken() {}, signal: controller.signal });
+  assert.equal(capturedRequestOptions.signal, controller.signal);
 });

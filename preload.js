@@ -3,6 +3,13 @@ const platform = process.platform;
 
 contextBridge.exposeInMainWorld('cue', {
   platform,
+  notesList: query => ipcRenderer.invoke('notes:list', query),
+  notesGet: id => ipcRenderer.invoke('notes:get', id),
+  notesSave: input => ipcRenderer.invoke('notes:save', input),
+  notesCapture: () => ipcRenderer.invoke('notes:capture'),
+  notesGenerate: input => ipcRenderer.invoke('notes:generate', input),
+  notesDelete: input => ipcRenderer.invoke('notes:delete', input),
+  notesExport: input => ipcRenderer.invoke('notes:export', input),
   ankerStatus: () => ipcRenderer.invoke('anker:status'),
   ankerConnect: token => ipcRenderer.invoke('anker:connect', token),
   ankerDisconnect: () => ipcRenderer.invoke('anker:disconnect'),

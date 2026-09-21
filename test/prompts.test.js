@@ -2,20 +2,20 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { MODES } = require('../src/prompts');
 
-test('assist mode gives a direct answer in first person', () => {
+test('assist mode gives evidence-grounded meeting recommendations', () => {
   const system = MODES.assist.buildSystem(null);
   const text = system + '\n' + MODES.assist.build({ transcript: [], userText: '' });
   // System prompt must instruct to answer in first person with no preamble
-  assert.match(text, /first person/i);
-  assert.match(text, /no preamble|preamble/i);
+  assert.match(text, /recommendation/i);
+  assert.match(text, /Never invent/i);
 });
 
 test('say mode produces a spoken answer not a question', () => {
   const system = MODES.say.buildSystem(null);
   const text = system + '\n' + MODES.say.build({ transcript: [], userText: '' });
-  assert.match(text, /say out loud|in first person/i);
+  assert.match(text, /reply the user could say/i);
   // Must instruct to write actual spoken words (not meta-instructions)
-  assert.match(text, /actual words|Write the|2.5 sentences/i);
+  assert.match(text, /do not imply agreement/i);
 });
 
 test('leetcode mode ignores context block and returns coding prompt', () => {

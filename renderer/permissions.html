@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
-  <title>cue — Permissions</title>
+  <title>Halyard — Permissions</title>
   <style>
     :root {
       --accent: #3C83F5;
@@ -180,14 +180,16 @@
     }
     .perm-card { animation: fadeIn 280ms cubic-bezier(0.22,1,0.36,1); }
   </style>
+<link rel="stylesheet" href="anker.css" />
+<style>body {background:var(--canvas);color:var(--tx-1)}.perm-title{font-family:Georgia,serif}</style>
 </head>
 <body>
   <div id="perm-root">
     <div class="perm-card">
       <div class="perm-icon">🔐</div>
-      <div class="perm-title">cue needs your permission</div>
+      <div class="perm-title">Halyard needs your permission</div>
       <div class="perm-desc">
-        Grant <strong>Microphone</strong> and <strong>Screen Recording</strong> access so cue can hear your meetings and see your screen.
+        Grant <strong>Microphone</strong> and <strong>Screen Recording</strong> access so Halyard can hear your meetings and see your screen.
       </div>
 
       <!-- Microphone -->
@@ -214,7 +216,7 @@
 
       <div class="perm-note">
         <strong>Tip:</strong> After toggling a permission in System Settings, click <strong>Check Again</strong> below.
-        If Screen Recording was just enabled, you may need to restart cue for it to take effect.
+        If Screen Recording was just enabled, you may need to restart Halyard for it to take effect.
       </div>
 
       <div class="perm-actions no-drag">

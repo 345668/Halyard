@@ -5,6 +5,7 @@
 // returns them under `apiKeys` and setSettings() still accepts them there, so
 // every caller is unchanged — only the location on disk differs.
 const fs = require('fs');
+const { migrateMeetingContext } = require('./meeting-context');
 const path = require('path');
 const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./openai-compatible');
@@ -20,6 +21,8 @@ const providerKeys = createProviderKeys({ file: KEYS_FILE, safeStorage });
 const MAX_AI_RULES_CHARS = 2000;
 
 const DEFAULTS = {
+  theme: 'light',
+  meetingPersona: 'general',
   provider: 'openai',
   sttProvider: 'auto',
   localWhisper: {
@@ -35,17 +38,15 @@ const DEFAULTS = {
   qwenVisionModel: 'qwen-vl-max',
   apiKeys: { openai: '', anthropic: '', gemini: '', deepgram: '', custom: '', ollama: '', groq: '', minimax: '' , qwen: '', azure: '' },
   azureEndpoint: '',
-  // Tab 2: Profile
-  resumeText: '',
-  jobDescription: '',
-  // Tab 3: Interview Prep
-  starStories: '',       // 3-5 behavioral STAR stories in plain English
-  whyCompany: '',        // Why do you want to work here?
-  whyLeaving: '',        // Why are you leaving your current job?
-  workStyle: '',         // How you work, decision-making style, values
-  // Tab 4: Q&A
-  salaryTarget: '',      // e.g. "$150k-$180k base + equity"
-  questionsToAsk: '',    // Questions to ask the interviewer
+  // Meeting reference. Legacy fields are preserved on disk but no longer used.
+  organizationBrief: '',
+  meetingAgenda: '',
+  evidenceNotes: '',
+  counterpartyContext: '',
+  meetingGoal: '',
+  decisionPrinciples: '',
+  discussionTarget: '',
+  questionsToAsk: '',
   // Tab 5: Style — custom response rules
   // The user writes how the AI should write: e.g. "no em-dashes", "use bullet
   // points", "casual tone". Applied to every LLM mode EXCEPT LeetCode (kept
@@ -119,7 +120,7 @@ function load() {
   try { onDisk = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { onDisk = {}; }
 
   const migrated = migratePlaintextKeys(onDisk.apiKeys);
-  data = deepMerge(DEFAULTS, onDisk);
+  data = deepMerge(DEFAULTS, migrateMeetingContext(onDisk));
 
   // The encrypted store is authoritative; anything still in the JSON file is
   // legacy and is dropped from memory so it cannot be written back out.
@@ -135,10 +136,16 @@ function load() {
 
 /** Persist non-secret settings. apiKeys are deliberately never written here. */
 function save() {
+  const { apiKeys, ...rest } = data;
+  const temp = `${FILE}.tmp`;
   try {
-    const { apiKeys, ...rest } = data;
-    fs.writeFileSync(FILE, JSON.stringify(rest, null, 2));
-  } catch (e) { /* ignore */ }
+    const fd = fs.openSync(temp, 'w', 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify(rest, null, 2)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(temp, FILE);
+  } catch (error) {
+    try { fs.unlinkSync(temp); } catch {}
+    throw new Error('Settings could not be saved. Check disk space and try again.');
+  }
 }
 
 module.exports = {
@@ -158,8 +165,9 @@ module.exports = {
       keyStoreError = null;
     }
 
+    const previous = data;
     data = nextSettings;
-    save();
+    try { save(); } catch (error) { data = previous; throw error; }
     return data;
   }
 };

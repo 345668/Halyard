@@ -3,6 +3,11 @@ const { randomUUID } = require('node:crypto');
 const { createAnkerSync, MAX_TRANSCRIPT } = require('./src/anker-sync');
 const { createCaptureBuffer } = require('./src/capture-buffer');
 const path = require('path');
+const fs = require('node:fs');
+const { createNotebook, exportMarkdown, exportHtml } = require('./src/notebook');
+const { generateNotes } = require('./src/note-generation');
+let notebook;
+let noteGenerationBusy = false;
 const os = require('os');
 const store = require('./src/store');
 const { captureScreenshot } = require('./src/screen');
@@ -13,7 +18,7 @@ const { MODES } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
-const { buildInterviewContext, detectCategory } = require('./src/interview-context');
+const { buildMeetingContext } = require('./src/meeting-context');
 const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
 
 // macOS system-audio loopback (the "them" channel via getDisplayMedia) does not
@@ -512,7 +517,7 @@ async function runFeature(mode, userText) {
     const userBubble = def.userBubble !== null
       ? def.userBubble
       : (mode === 'ask' ? userText : mode === 'answerThis' ? `"${(userText || '').slice(0, 60)}${userText && userText.length > 60 ? '…' : ''}"` : null);
-    const category = mode !== 'leetcode' ? detectCategory(transcript) : null;
+    const category = null;
     send('llm:start', { userBubble, small: !!def.small, category });
 
     if (!llm.ready) {
@@ -539,7 +544,7 @@ async function runFeature(mode, userText) {
     }
 
     const settingsForPrompt = store.getSettings();
-    const contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript);
+    const contextBlock = buildMeetingContext(settingsForPrompt, mode);
     const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
     const built = def.build({ transcript, userText: userText || '' });
 
@@ -692,6 +697,52 @@ for (const [channel, handler] of Object.entries({
   'anker:upload': () => ankerSync.upload(),
   'anker:remove': id => ankerSync.remove(id),
 })) ipcMain.handle(channel, (event, input) => { requireAnkerSender(event); return handler(input); });
+// Main process owns note persistence, provider calls and all export paths.
+for (const [channel, handler] of Object.entries({
+  'notes:list': query => notebook.list(query),
+  'notes:get': id => notebook.get(id),
+  'notes:save': input => notebook.save(input),
+  'notes:capture': async () => {
+    await captureTransition;
+    if (state.capturing || state.transcribing.you || state.transcribing.them) throw new Error('Stop listening and wait for transcription before adding this capture.');
+    ankerCapture.flush();
+    const snap = ankerCapture.snapshot();
+    if (snap.recoveryError) throw new Error(snap.recoveryError);
+    const text = [...snap.segments.map(p => p.text), snap.text].join('');
+    if (!text.trim()) throw new Error('No captured transcript yet. Record a meeting or paste a transcript.');
+    return { transcript: text };
+  },
+  'notes:generate': async input => {
+    if (noteGenerationBusy) throw new Error('Notes generation is already running.');
+    const note = notebook.get(input.id);
+    if (note.revision !== input.revision) throw new Error('Save or reopen the latest meeting before generating.');
+    noteGenerationBusy = true;
+    try { return await generateNotes(createLLM(store.getSettings()), note.transcript, buildMeetingContext(store.getSettings(), 'recap')); }
+    finally { noteGenerationBusy = false; }
+  },
+  'notes:delete': async input => {
+    const note = notebook.get(input.id);
+    const result = await dialog.showMessageBox(win, { type: 'question', buttons: ['Cancel', 'Delete local notes'], defaultId: 0, cancelId: 0, message: `Delete “${note.title}”?`, detail: 'This removes the local notebook entry only. Captures, queued uploads and records already in Anker are unchanged.' });
+    return result.response === 1 ? notebook.remove(note.id, input.revision) : { removed: false };
+  },
+  'notes:export': async input => {
+    const note = notebook.get(input.id);
+    if (note.revision !== input.revision) throw new Error('Save the latest changes before exporting.');
+    if (!['md', 'txt', 'pdf'].includes(input.format)) throw new Error('Choose Markdown, text or PDF.');
+    const result = await dialog.showSaveDialog(win, { defaultPath: `${note.title.replace(/[^a-zA-Z0-9 -]/g, '').slice(0, 80) || 'meeting'}.${input.format}`, filters: [{ name: 'Meeting notes', extensions: [input.format] }] });
+    if (result.canceled || !result.filePath) return { cancelled: true };
+    let data = exportMarkdown(note);
+    if (input.format === 'pdf') {
+      const printWindow = new BrowserWindow({ show: false, webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true } });
+      try {
+        await printWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(exportHtml(note)));
+        data = await printWindow.webContents.printToPDF({ printBackground: true, pageSize: 'A4' });
+      } finally { printWindow.destroy(); }
+    }
+    fs.writeFileSync(result.filePath, data, { mode: 0o600 });
+    return { exported: true };
+  },
+})) ipcMain.handle(channel, (event, input) => { requireAnkerSender(event); return handler(input); });
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
@@ -706,7 +757,7 @@ ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 async function pickAndParseDocument() {
   const res = await dialog.showOpenDialog(win, {
     properties: ['openFile'],
-    filters: [{ name: 'Resume / Job description', extensions: ['pdf', 'docx'] }]
+    filters: [{ name: 'Organization brief / Meeting agenda', extensions: ['pdf', 'docx'] }]
   });
   if (res.canceled || !res.filePaths.length) return null;
   const filePath = res.filePaths[0];
@@ -833,6 +884,7 @@ function createPermissionsWindow() {
 
 // -------- launch (called after permissions are confirmed) --------
 function launchApp() {
+  notebook = createNotebook({ file: path.join(app.getPath('userData'), 'notebook.enc'), safeStorage });
   ankerSync = createAnkerSync({ file: path.join(app.getPath('userData'), 'anker-sync.enc'), safeStorage });
   ankerCapture = createCaptureBuffer({ file: path.join(app.getPath('userData'), 'capture.enc'), safeStorage, maxChars: MAX_TRANSCRIPT });
   if (isMac && app.dock) app.dock.hide();

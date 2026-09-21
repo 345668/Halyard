@@ -7,7 +7,7 @@
   const isMac = cue.platform === 'darwin';
 
   // ---- paint icons -------------------------------------------------------
-  $('#logo-btn').innerHTML = icon('logo', { size: 18 });
+  $('#logo-btn').innerHTML = '<img src="assets/anker-logo.svg" alt="Anker" width="96" height="24">';
   $('.tb-hide .chev').innerHTML = icon('chevron-down', { size: 14 });
   $('#stop-btn').innerHTML = icon('stop-square', { size: 15 });
   $('#quit-btn').innerHTML = icon('x', { size: 14 });
@@ -664,8 +664,8 @@
         showStatus('No microphone was found. Plug one in, or pick a default input device in your OS sound settings, then try again.');
       } else if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
         showStatus(isWindows
-          ? 'Microphone permission was denied. Settings → Privacy & security → Microphone → allow cue, then try again.'
-          : 'Microphone permission was denied. System Settings → Privacy & Security → Microphone → allow cue, then try again.');
+          ? 'Microphone permission was denied. Settings → Privacy & security → Microphone → allow Halyard, then try again.'
+          : 'Microphone permission was denied. System Settings → Privacy & Security → Microphone → allow Halyard, then try again.');
       } else if (name === 'NotReadableError' || name === 'TrackStartError') {
         showStatus('The microphone could not be started — another application may be using it exclusively. Close other apps using the mic and try again.');
       } else {
@@ -1167,10 +1167,10 @@
   function updatePrepStatus() {
     if (!settings) return;
     const fields = {
-      resume:  !!(settings.resumeText && settings.resumeText.trim()),
-      jd:      !!(settings.jobDescription && settings.jobDescription.trim()),
-      stories: !!(settings.starStories && settings.starStories.trim()),
-      salary:  !!(settings.salaryTarget && settings.salaryTarget.trim())
+      brief:  !!(settings.organizationBrief && settings.organizationBrief.trim()),
+      agenda:  !!(settings.meetingAgenda && settings.meetingAgenda.trim()),
+      evidence: !!(settings.evidenceNotes && settings.evidenceNotes.trim()),
+      terms:  !!(settings.discussionTarget && settings.discussionTarget.trim())
     };
     document.querySelectorAll('#prep-status .prep-item').forEach((el) => {
       const loaded = fields[el.dataset.field];
@@ -1201,7 +1201,7 @@
     banner.innerHTML =
       '<div class="mic-perm-text">' +
         '<strong>🎙️ Microphone access required</strong><br>' +
-        'cue needs microphone permission to hear you during calls. Grant access in System Settings, then restart cue.' +
+        'Halyard needs microphone permission to hear you during calls. Grant access in System Settings, then restart Halyard.' +
       '</div>' +
       '<div class="mic-perm-actions"></div>';
     const actions = banner.querySelector('.mic-perm-actions');
@@ -1217,21 +1217,32 @@
     dismissBtn.addEventListener('click', () => banner.classList.remove('show'));
     actions.appendChild(dismissBtn);
     const panel = document.getElementById('panel');
-    panel.insertBefore(banner, document.getElementById('action-row'));
+    document.getElementById('panel-main').insertBefore(banner, document.getElementById('action-row'));
   }
 
   // ---- settings ----------------------------------------------------------
   const scrim = $('#settings-scrim');
-  function openSettings() { fillSettings(); scrim.classList.remove('hidden'); }
-  async function closeSettings() {
-    if (await saveSettings()) scrim.classList.add('hidden');
-  }
+  let settingsTrigger = null;
   function openSettings() {
+    settingsTrigger = document.activeElement;
     fillSettings();
     scrim.classList.remove('hidden');
+    scrim.setAttribute('role', 'dialog');
+    scrim.setAttribute('aria-modal', 'true');
+    scrim.setAttribute('aria-label', 'Halyard settings');
+    $('#s-close').focus();
     refreshWhisperModels();
   }
-  function closeSettings() { saveSettings(); scrim.classList.add('hidden'); }
+  async function closeSettings() {
+    if (await saveSettings()) { scrim.classList.add('hidden'); settingsTrigger?.focus(); }
+  }
+  scrim.addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    const controls = [...scrim.querySelectorAll('button, input, textarea, select, a[href]')].filter(el => !el.disabled && el.getClientRects().length);
+    const first = controls[0], last = controls[controls.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+  });
 
   // Open Settings on the Keys tab with a specific provider pre-selected and its
   // key field focused. Used by the onboarding provider picker so a new user goes
@@ -1298,19 +1309,20 @@
     const localWhisper = settings.localWhisper || { modelId: 'base.en', language: 'auto', threads: 0 };
     $('#whisper-language').value = localWhisper.language || 'auto';
     $('#whisper-threads').value = Number(localWhisper.threads) || 0;
-    // Profile tab
-    $('#resume-text').value = settings.resumeText || '';
-    $('#job-description').value = settings.jobDescription || '';
+    $('#meeting-persona').value = settings.meetingPersona || 'general';
+    // Meeting context
+    $('#organization-brief').value = settings.organizationBrief || '';
+    $('#meeting-agenda').value = settings.meetingAgenda || '';
     // Interview Prep tab
-    $('#star-stories').value = settings.starStories || '';
-    $('#why-company').value = settings.whyCompany || '';
-    $('#why-leaving').value = settings.whyLeaving || '';
-    $('#work-style').value = settings.workStyle || '';
+    $('#evidence-notes').value = settings.evidenceNotes || '';
+    $('#counterparty-context').value = settings.counterpartyContext || '';
+    $('#meeting-goal').value = settings.meetingGoal || '';
+    $('#decision-principles').value = settings.decisionPrinciples || '';
     // Style tab
     $('#ai-rules').value = settings.aiRules || '';
     updateAiRulesCounter();
     // Q&A tab
-    $('#salary-target').value = settings.salaryTarget || '';
+    $('#discussion-target').value = settings.discussionTarget || '';
     $('#questions-to-ask').value = settings.questionsToAsk || '';
   }
 
@@ -1350,21 +1362,21 @@
     }
   }
 
-  const uploadResumeBtn = document.getElementById('upload-resume-btn');
+  const uploadResumeBtn = document.getElementById('upload-brief-btn');
   if (uploadResumeBtn) uploadResumeBtn.addEventListener('click', async () => {
     const res = await cue.pickProfileDocument();
     if (!res || res.canceled) return;
-    if (res.error) { showStatus('Resume import failed: ' + res.error); return; }
-    $('#resume-text').value = res.text || '';
-    showStatus('Imported ' + res.fileName + ' — press Save to keep it.');
+    if (res.error) { showStatus('Brief import failed: ' + res.error); return; }
+    $('#organization-brief').value = res.text || '';
+    showStatus('Imported ' + res.fileName + ' — press Done to save it.');
   });
-  const uploadJdBtn = document.getElementById('upload-jd-btn');
+  const uploadJdBtn = document.getElementById('upload-agenda-btn');
   if (uploadJdBtn) uploadJdBtn.addEventListener('click', async () => {
     const res = await cue.pickProfileDocument();
     if (!res || res.canceled) return;
-    if (res.error) { showStatus('Job description import failed: ' + res.error); return; }
-    $('#job-description').value = res.text || '';
-    showStatus('Imported ' + res.fileName + ' — press Save to keep it.');
+    if (res.error) { showStatus('Agenda import failed: ' + res.error); return; }
+    $('#meeting-agenda').value = res.text || '';
+    showStatus('Imported ' + res.fileName + ' — press Done to save it.');
   });
 
   function statusText() {
@@ -1377,10 +1389,10 @@
     const automaticStt = k.deepgram ? 'Deepgram (streaming)' : (k.openai ? 'OpenAI Realtime' : (k.groq ? 'Groq Whisper' : (k.gemini ? 'Gemini (batch)' : 'none')));
     const stt = selectedSttProvider === 'auto' ? automaticStt : selectedSttProvider;
     const ready = [
-      settings.resumeText ? '✓ resume' : null,
-      settings.jobDescription ? '✓ JD' : null,
-      settings.starStories ? '✓ stories' : null,
-      settings.salaryTarget ? '✓ salary' : null
+      settings.organizationBrief ? '✓ brief' : null,
+      settings.meetingAgenda ? '✓ agenda' : null,
+      settings.evidenceNotes ? '✓ evidence' : null,
+      settings.discussionTarget ? '✓ terms' : null
     ].filter(Boolean);
     return `${labels[settings.provider] || settings.provider} · STT: ${stt}` + (ready.length ? ' · ' + ready.join(' · ') : '');
   }
@@ -1574,18 +1586,20 @@
     settings.localWhisper.modelId = $('#whisper-model').value || settings.localWhisper.modelId || 'base.en';
     settings.localWhisper.language = $('#whisper-language').value || 'auto';
     settings.localWhisper.threads = Math.max(0, Math.min(64, Number.parseInt($('#whisper-threads').value, 10) || 0));
-    // Profile
-    settings.resumeText = $('#resume-text').value.trim();
-    settings.jobDescription = $('#job-description').value.trim();
+    settings.meetingPersona = $('#meeting-persona').value;
+    settings.theme = document.documentElement.dataset.theme || 'light';
+    // Meeting context
+    settings.organizationBrief = $('#organization-brief').value.trim();
+    settings.meetingAgenda = $('#meeting-agenda').value.trim();
     // Interview Prep
-    settings.starStories = $('#star-stories').value.trim();
-    settings.whyCompany = $('#why-company').value.trim();
-    settings.whyLeaving = $('#why-leaving').value.trim();
-    settings.workStyle = $('#work-style').value.trim();
+    settings.evidenceNotes = $('#evidence-notes').value.trim();
+    settings.counterpartyContext = $('#counterparty-context').value.trim();
+    settings.meetingGoal = $('#meeting-goal').value.trim();
+    settings.decisionPrinciples = $('#decision-principles').value.trim();
     // Style tab
     settings.aiRules = $('#ai-rules').value.trim();
     // Q&A
-    settings.salaryTarget = $('#salary-target').value.trim();
+    settings.discussionTarget = $('#discussion-target').value.trim();
     settings.questionsToAsk = $('#questions-to-ask').value.trim();
     try {
       settings = await cue.settingsSet(settings);
@@ -1604,10 +1618,10 @@
   // ---- example conversation (matches the reference screenshot) ------------
   function showExample() {
     clearMessages();
-    addUserBubble('What should I say?');
+
     const ai = document.createElement('div');
     ai.className = 'ai-text';
-    ai.textContent = '“A discounted cash flow model values a company by projecting future free cash flows and discounting them to present value using the weighted average cost of capital.”';
+    ai.textContent = 'Start listening to capture a conversation, or open Notebook to paste a transcript and prepare your notes.';
     messages.appendChild(ai);
   }
 
@@ -1622,7 +1636,7 @@
   function setIgnore(v) { if (v !== ignoring) { ignoring = v; cue.setIgnoreMouse(v); } }
   document.addEventListener('mousemove', (e) => {
     const el = document.elementFromPoint(e.clientX, e.clientY);
-    const overUI = !!(el && el.closest && el.closest('#toolbar, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim'));
+    const overUI = !!(el && el.closest && el.closest('#toolbar, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim, #notebook'));
     setIgnore(!overUI);
   });
   setIgnore(true); // start fully click-through; hovering the panel re-enables it
@@ -1667,8 +1681,8 @@
   // ---- onboarding / first-run tutorial -----------------------------------
   const obScrim = $('#onboard-scrim');
   const permissionHelp = isWindows
-    ? 'cue needs permission to see and hear. Open Windows Privacy & security settings, allow <strong>Microphone</strong> and <strong>Screen recording</strong> for cue, then come back here.'
-    : 'cue needs two macOS permissions. Click each button, turn <strong>cue</strong> ON in the window that opens, then come back here.';
+    ? 'Halyard needs permission to see and hear. Open Windows Privacy & security settings, allow <strong>Microphone</strong> and <strong>Screen recording</strong> for Halyard, then come back here.'
+    : 'Halyard needs two macOS permissions. Click each button, turn <strong>Halyard</strong> ON in the window that opens, then come back here.';
   const permissionButtons = isWindows
     ? [
         { label: 'Open Microphone settings', action: () => cue.openPane('ms-settings:privacy-microphone') },
@@ -1684,19 +1698,19 @@
   const OB_STEPS = [
     {
       icon: '👋',
-      title: 'Welcome to cue',
-      body: 'cue is a private AI copilot that floats over your screen. It can <strong>see your screen</strong>, <strong>hear your meetings</strong>, and help you answer questions or solve coding problems — while staying hidden from most screen shares.<br><br>This quick guide gets you running in about a minute.'
+      title: 'Welcome to Halyard',
+      body: 'Halyard is Anker’s meeting copilot that floats over your screen. It can <strong>see your screen</strong>, <strong>hear your meetings</strong>, and help you answer questions or prepare talking points and review decisions. Screen-share protection depends on your operating system; it is not guaranteed.<br><br>This quick guide gets you running in about a minute.'
     },
     {
       icon: '🔐',
-      title: 'Allow cue to see & hear',
+      title: 'Allow Halyard to see & hear',
       body: permissionHelp + '<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — to see your screen and hear meeting audio</li></ul>',
       buttons: permissionButtons
     },
     {
       icon: '🔑',
       title: 'Connect an AI provider',
-      body: 'cue uses <strong>your own</strong> API key. Pick a provider to jump straight to Settings with its key field ready.<br><br><strong>Tip:</strong> for the <em>best</em> real-time listening, also add a <span class="hl">Deepgram</span> key (lowest-latency streaming). An OpenAI or Gemini key covers transcription too.',
+      body: 'Halyard uses <strong>your own</strong> API key. Pick a provider to jump straight to Settings with its key field ready.<br><br><strong>Tip:</strong> for the <em>best</em> real-time listening, also add a <span class="hl">Deepgram</span> key (lowest-latency streaming). An OpenAI or Gemini key covers transcription too.',
       render: (bodyEl) => {
         // Interactive provider picker. Each card selects that provider and opens
         // Settings focused on its key field, so onboarding leads straight into
@@ -1732,12 +1746,12 @@
     {
       icon: '🫥',
       title: 'Stay hidden in Zoom',
-      body: 'cue is hidden from most screen shares automatically (Google Meet, Teams, QuickTime — nothing to do). <strong>Zoom needs one setting:</strong><br><br>Zoom → <span class="hl">Settings</span> → <span class="hl">Share Screen</span> → <span class="hl">Advanced</span> → <strong>Screen capture mode</strong> → choose <strong>“Advanced capture with window filtering.”</strong><br><br>Avoid “<strong>without</strong> window filtering” — that mode reveals cue.'
+      body: 'Halyard may be hidden from most screen shares automatically (Google Meet, Teams, QuickTime — nothing to do). <strong>Zoom needs one setting:</strong><br><br>Zoom → <span class="hl">Settings</span> → <span class="hl">Share Screen</span> → <span class="hl">Advanced</span> → <strong>Screen capture mode</strong> → choose <strong>“Advanced capture with window filtering.”</strong><br><br>Avoid “<strong>without</strong> window filtering” — that mode reveals Halyard.'
     },
     {
       icon: '✨',
       title: 'You’re all set',
-      body: 'How to use cue:<ul><li>' + assistShortcut + ' — <strong>Assist</strong> with whatever\'s on screen or being said</li><li>' + solveShortcut + ' — solve a coding problem on screen</li><li>Click <strong>▢</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>cue logo</strong>. Quit with ' + quitShortcut + '.'
+      body: 'How to use Halyard:<ul><li>' + assistShortcut + ' — <strong>Assist</strong> with whatever\'s on screen or being said</li><li>' + solveShortcut + ' — solve a coding problem on screen</li><li>Click <strong>▢</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>Anker logo</strong>. Quit with ' + quitShortcut + '.'
     }
   ];
   let obIndex = 0;
@@ -1788,7 +1802,7 @@
       // Windows 10: update the onboarding screen recording button to be more helpful
       const ob = OB_STEPS[1];
       ob.buttons = ob.buttons.filter((b) => !b.label.toLowerCase().includes('screen'));
-      ob.body = 'cue needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow cue.<br><br><strong>Screen capture works automatically on Windows 10</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — works automatically on Windows 10</li></ul>';
+      ob.body = 'Halyard needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow Halyard.<br><br><strong>Screen capture works automatically on Windows 10</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — works automatically on Windows 10</li></ul>';
     }
 
     smartBtn.classList.toggle('on', !!settings.smart);

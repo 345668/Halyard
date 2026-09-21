@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;" />
-  <title>cue</title>
+  <title>Halyard — Anker notetaker</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="anker.css" />
 </head>
 <body>
   <div id="app">
@@ -14,13 +15,15 @@
         <span class="drag-dots" aria-hidden="true"></span>
         <span class="drag-label">Drag</span>
       </div>
-      <button class="tb-logo" id="logo-btn" title="cue"></button>
+      <button class="tb-logo" id="logo-btn" title="Anker · Halyard guide" aria-label="Open Halyard guide"></button>
       <div class="tb-divider"></div>
       <button class="tb-hide" id="hide-btn"><span class="chev"></span><span>Hide</span></button>
       <div class="tb-divider"></div>
       <button class="tb-stop" id="stop-btn" title="Start / stop listening"></button>
+      <button id="notebook-btn" class="tb-text">Notebook</button>
+      <button id="theme-toggle" class="tb-text" aria-label="Switch to dark theme">Dark</button>
       <div class="tb-divider"></div>
-      <button class="tb-quit" id="quit-btn" title="Quit cue (⌘⇧X)"></button>
+      <button class="tb-quit" id="quit-btn" title="Quit Halyard (⌘⇧X)"></button>
     </div>
 
     <!-- Main assistant panel -->
@@ -34,12 +37,13 @@
 
           <!-- Left column: AI responses -->
           <div id="panel-main">
-            <div id="messages"></div>
+            <div class="editorial-head"><span class="eyebrow">ANKER / CALL INTELLIGENCE</span><h1>Stay in the conversation.</h1><p>Capture the detail. Clarify the next step.</p></div>
+            <div id="messages" aria-live="polite"></div>
 
             <div id="action-row">
               <button class="act act-primary" data-mode="say"
                 title="Suggests what to say next based on the conversation">
-                <span class="ic"></span><span>What should I say?</span>
+                <span class="ic"></span><span>Talking points</span>
                 <span class="shortcut-hint" id="say-shortcut-hint"></span>
               </button>
               <span class="sep">•</span>
@@ -49,7 +53,7 @@
                 <span class="shortcut-hint" id="assist-shortcut-hint"></span>
               </button>
               <span class="sep">•</span>
-              <button class="act" data-mode="followup"><span class="ic"></span><span>Follow-up</span></button>
+              <button class="act" data-mode="followup"><span class="ic"></span><span>Questions</span></button>
               <span class="sep">•</span>
               <button class="act" data-mode="recap"><span class="ic"></span><span>Recap</span></button>
               <!-- Answers from the connected Anker workspace rather than the
@@ -80,10 +84,10 @@
             </div>
 
             <div id="prep-status" class="prep-status">
-              <span class="prep-item" data-field="resume">📄 Resume</span>
-              <span class="prep-item" data-field="jd">💼 JD</span>
-              <span class="prep-item" data-field="stories">🎯 Stories</span>
-              <span class="prep-item" data-field="salary">💰 Salary</span>
+              <span class="prep-item" data-field="brief">Organization brief</span>
+              <span class="prep-item" data-field="agenda">Meeting agenda</span>
+              <span class="prep-item" data-field="evidence">Evidence</span>
+              <span class="prep-item" data-field="terms">Terms</span>
             </div>
           </div>
 
@@ -116,19 +120,19 @@
 
       <!-- Tab bar -->
       <div class="s-tabs">
-        <button class="s-tab on" data-tab="keys">🔑 Keys</button>
+        <button class="s-tab on" data-tab="keys">AI provider</button>
         <button class="s-tab" data-tab="transcription">Audio</button>
         <button class="s-tab" data-tab="anker">Anker sync</button>
-        <button class="s-tab" data-tab="profile">📄 Profile</button>
-        <button class="s-tab" data-tab="prep">🎯 Interview Prep</button>
-        <button class="s-tab" data-tab="style">✨ Style</button>
-        <button class="s-tab" data-tab="qa">💬 Q&amp;A</button>
+        <button class="s-tab" data-tab="profile">Meeting context</button>
+        <button class="s-tab" data-tab="prep">Preparation</button>
+        <button class="s-tab" data-tab="style">Writing style</button>
+        <button class="s-tab" data-tab="qa">Discussion</button>
       </div>
 
       <!-- Tab: Keys -->
       <div class="s-body s-tab-pane hidden" data-pane="anker">
         <h2>Anker Call Intelligence</h2>
-        <p class="s-help">Connect your personal Anker workspace. Capturing and local assistance work offline. Only reviewed text you queue and upload is sent to Anker; audio, screenshots and provider keys stay outside this sync.</p>
+        <p class="s-help">Connect your personal Anker workspace. Local transcription works offline with an installed Whisper runtime and model. Cloud providers and Anker features require a connection. Only reviewed text you queue and upload is sent to Anker; audio, screenshots and provider keys stay outside this sync.</p>
         <p id="anker-connection" role="status">Not connected</p>
         <label class="s-label" for="anker-key">Connection key from Anker → Call Intelligence</label>
         <input class="s-input" id="anker-key" type="password" autocomplete="off" placeholder="anker_call_…" />
@@ -162,7 +166,7 @@
           <button data-provider="azure">Azure AI</button>
         </div>
 
-        <label class="s-label">API keys &amp; URLs <span class="s-hint">stored locally · never sent to any server</span></label>
+        <label class="s-label">API keys &amp; URLs <span class="s-hint">encrypted locally · sent only to the selected provider</span></label>
         <div class="s-field"><span>OpenAI</span><input id="key-openai" type="password" placeholder="sk-..." autocomplete="off" /></div>
         <div class="s-field"><span>Anthropic</span><input id="key-anthropic" type="password" placeholder="sk-ant-..." autocomplete="off" /></div>
         <div class="s-field"><span>Gemini</span><input id="key-gemini" type="password" placeholder="AIza..." autocomplete="off" /></div>
@@ -192,14 +196,14 @@
         <div class="s-field"><span>Groq</span><input id="key-groq" type="password" placeholder="gsk_..." autocomplete="off" /></div>
         <div class="s-field"><span>Azure AI Foundry</span><input id="key-azure" type="password" placeholder="azure key or Entra token" autocomplete="off" /></div>
 
-        <label class="s-label">Azure endpoint <span class="s-hint">Azure OpenAI: https://&lt;resource&gt;.openai.azure.com/openai · AI Foundry: https://&lt;host&gt;.cognitiveservices.azure.com (cue adds /openai/v1)</span></label>
+        <label class="s-label">Azure endpoint <span class="s-hint">Azure OpenAI: https://&lt;resource&gt;.openai.azure.com/openai · AI Foundry: https://&lt;host&gt;.cognitiveservices.azure.com (Halyard adds /openai/v1)</span></label>
         <div class="s-field"><span>Endpoint</span><input id="azure-endpoint" type="text" placeholder="https://host.cognitiveservices.azure.com" autocomplete="off" /></div>
 
         <label class="s-label">Models <span class="s-hint">fast = Smart off · smart = Smart on</span></label>
         <div class="s-field"><span>Fast</span><input id="model-fast" type="text" autocomplete="off" /></div>
         <div class="s-field"><span>Smart</span><input id="model-smart" type="text" autocomplete="off" /></div>
 
-        <label class="s-label">Assistant access <span class="s-hint">programs allowed to see what cue is doing</span></label>
+        <label class="s-label">Assistant access <span class="s-hint">programs allowed to see what Halyard is doing</span></label>
         <div class="s-callers" id="applink-callers"></div>
 
         <div class="s-status" id="s-status"></div>
@@ -258,37 +262,32 @@
 
       <!-- Tab: Profile -->
       <div class="s-body s-tab-pane hidden" data-pane="profile">
-        <label class="s-label">Your resume <span class="s-hint">paste full resume, or import a PDF/DOCX</span></label>
-        <div class="s-field s-upload"><span class="s-filename" id="resume-filename"></span><button class="s-upload-btn" id="upload-resume-btn">Import PDF/DOCX</button></div>
-        <textarea id="resume-text" rows="7" spellcheck="false" placeholder="Paste your full resume here. cue will extract Name, Summary, Experience, Skills, Projects, and Education automatically."></textarea>
-
-        <label class="s-label">Target job description <span class="s-hint">optional — every answer gets tailored to this role</span></label>
-        <div class="s-field s-upload"><span class="s-filename" id="jd-filename"></span><button class="s-upload-btn" id="upload-jd-btn">Import PDF/DOCX</button></div>
-        <textarea id="job-description" rows="5" spellcheck="false" placeholder="Paste the job description for the role you're interviewing for. cue will highlight your most relevant experience."></textarea>
+        <label class="s-label" for="meeting-persona">Meeting perspective</label>
+        <select id="meeting-persona" class="s-select"><option value="general">General meeting</option><option value="founder">Founder</option><option value="vc">Fund manager</option><option value="lp">Limited partner</option></select>
+        <p class="s-help">Tailors suggestions only. Anker workspace permissions come from your connected account.</p>
+        <label class="s-label" for="organization-brief">Organization brief <span class="s-hint">company overview, fund thesis or investment mandate</span></label>
+        <div class="s-field s-upload"><span class="s-filename" id="brief-filename"></span><button class="s-upload-btn" id="upload-brief-btn">Import PDF/DOCX</button></div>
+        <textarea id="organization-brief" rows="7" maxlength="12000" placeholder="Who you are, what you are building or investing in, and the facts you want to reference."></textarea>
+        <label class="s-label" for="meeting-agenda">Meeting agenda <span class="s-hint">topics, participants and desired outcome</span></label>
+        <div class="s-field s-upload"><span class="s-filename" id="agenda-filename"></span><button class="s-upload-btn" id="upload-agenda-btn">Import PDF/DOCX</button></div>
+        <textarea id="meeting-agenda" rows="5" maxlength="6000" placeholder="Discuss the current round, clarify investment criteria, and agree on next steps."></textarea>
+        <p class="s-help">Saved locally and included with requests to your chosen AI provider. Review any context carried over from an earlier version.</p>
       </div>
-
-      <!-- Tab: Interview Prep -->
       <div class="s-body s-tab-pane hidden" data-pane="prep">
-        <label class="s-label">Your STAR stories <span class="s-hint">write 3–5 real behavioral stories — used for "tell me about a time…" questions</span></label>
-        <textarea id="star-stories" rows="8" spellcheck="false" placeholder="Story 1: At [Company], we faced [situation]. I was responsible for [task]. I did [specific actions]. The result was [outcome with metrics if possible].&#10;&#10;Story 2: ..."></textarea>
-
-        <label class="s-label">Why this company <span class="s-hint">used for motivation questions</span></label>
-        <textarea id="why-company" rows="3" spellcheck="false" placeholder="e.g. I admire how [company] has [specific thing]. Their work on [X] aligns with my experience in [Y]..."></textarea>
-
-        <label class="s-label">Why leaving current role <span class="s-hint">keep it positive</span></label>
-        <textarea id="why-leaving" rows="2" spellcheck="false" placeholder="e.g. I've grown a lot at [company] and I'm looking for [next challenge]..."></textarea>
-
-        <label class="s-label">Work style &amp; values <span class="s-hint">used for culture fit and situational questions</span></label>
-        <textarea id="work-style" rows="3" spellcheck="false" placeholder="e.g. I prefer data-driven decisions, work well with autonomy, value direct feedback, thrive in fast-paced environments..."></textarea>
+        <label class="s-label" for="evidence-notes">Evidence and milestones</label>
+        <textarea id="evidence-notes" rows="6" maxlength="4000" placeholder="Verified traction, portfolio developments, customer evidence or other facts, with dates and sources."></textarea>
+        <label class="s-label" for="counterparty-context">Counterparty context</label>
+        <textarea id="counterparty-context" rows="3" maxlength="2000" placeholder="What you know about the people or organization on this call."></textarea>
+        <label class="s-label" for="meeting-goal">Meeting objective</label>
+        <textarea id="meeting-goal" rows="2" maxlength="2000" placeholder="The outcome you would like to reach."></textarea>
+        <label class="s-label" for="decision-principles">Decision principles</label>
+        <textarea id="decision-principles" rows="3" maxlength="2000" placeholder="Investment criteria, operating priorities or constraints."></textarea>
       </div>
-
-      <!-- Tab: Q&A -->
       <div class="s-body s-tab-pane hidden" data-pane="qa">
-        <label class="s-label">Salary target <span class="s-hint">used when asked about compensation</span></label>
-        <input id="salary-target" type="text" placeholder="e.g. $150k–$180k base + equity, open to discuss total comp" autocomplete="off" style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(0,0,0,0.25);color:#fff;font-size:13px;font-family:inherit;outline:none;" />
-
-        <label class="s-label" style="margin-top:14px;">Questions to ask the interviewer <span class="s-hint">cue will suggest these at the end</span></label>
-        <textarea id="questions-to-ask" rows="6" spellcheck="false" placeholder="e.g.&#10;- What does success look like in the first 90 days?&#10;- How does the team handle technical debt?&#10;- What's the biggest challenge the team is facing right now?&#10;- How does feedback and mentorship work here?"></textarea>
+        <label class="s-label" for="discussion-target">Terms to discuss</label>
+        <input id="discussion-target" type="text" maxlength="2000" placeholder="Round size, ticket range, timeline or reporting needs — only confirmed figures." />
+        <label class="s-label" for="questions-to-ask">Open questions</label>
+        <textarea id="questions-to-ask" rows="6" maxlength="2000" placeholder="Which evidence is missing? Who owns the next step? When will we reconnect?"></textarea>
       </div>
 
       <!-- Tab: Style -->
@@ -303,7 +302,7 @@
 "></textarea>
         <div class="s-counter"><span id="ai-rules-count">0</span> / 2000</div>
         <div class="s-hint-block">
-          These rules tell cue <strong>how</strong> to write, not <strong>what</strong> to say. Use one imperative sentence per line (e.g. <em>Never use em-dashes.</em>). They apply to every mode except coding-problem solves (LeetCode), which stays strict. Stored locally; never sent anywhere except the AI provider when cue answers a question.
+          These rules tell Halyard <strong>how</strong> to write, not <strong>what</strong> to say. Use one imperative sentence per line (e.g. <em>Never use em-dashes.</em>). They apply to every mode except coding-problem solves (LeetCode), which stays strict. Stored locally; never sent anywhere except the AI provider when Halyard answers a question.
         </div>
       </div>
 
@@ -329,7 +328,7 @@
   </div>
 
   <!-- Assistant access request. Shown in-window rather than as a native dialog:
-       cue hides its dock icon, so an OS panel never comes forward and cannot be
+       Halyard hides its dock icon, so an OS panel never comes forward and cannot be
        clicked. -->
   <div id="consent-scrim" class="hidden">
     <div id="consent" class="glass">
@@ -342,8 +341,31 @@
     </div>
   </div>
 
+  <dialog id="notebook" aria-labelledby="notebook-heading">
+    <header class="notes-head"><div><span class="eyebrow">ANKER / HALYARD</span><h1 id="notebook-heading">Meeting notebook</h1></div><button id="notes-close" aria-label="Save and close notebook">Close</button></header>
+    <div class="notes-layout">
+      <aside class="notes-nav"><button id="notes-new">New meeting</button><button id="notes-capture">Add stopped capture</button><label for="notes-search">Find a meeting</label><input id="notes-search" type="search" placeholder="Search notes and transcripts" /><div id="notes-list"></div></aside>
+      <form id="notes-form">
+        <label for="note-title">Meeting title</label><input id="note-title" maxlength="200" placeholder="e.g. Seed round · investor introduction" />
+        <p class="notes-help">Review the transcript before generating. AI generation sends the transcript and meeting context to your selected provider. Notebook entries are not uploaded automatically.</p>
+        <div class="notes-actions"><button type="button" id="notes-generate">Generate AI draft</button><button type="submit" id="notes-save" class="primary">Save notes</button></div>
+        <label for="note-summary">Summary</label><textarea id="note-summary" rows="3" maxlength="20000" placeholder="What matters from this conversation?"></textarea>
+        <div class="notes-grid">
+          <div><label for="note-keyPoints">Key points</label><textarea id="note-keyPoints" rows="4" placeholder="One point per line"></textarea></div>
+          <div><label for="note-decisions">Decisions</label><textarea id="note-decisions" rows="4" placeholder="Record agreed decisions only"></textarea></div>
+          <div><label for="note-actionItems">Action items</label><textarea id="note-actionItems" rows="4" placeholder="Action · owner · deadline, if agreed"></textarea></div>
+          <div><label for="note-followUp">Open questions / follow-up</label><textarea id="note-followUp" rows="4" placeholder="What still needs an answer?"></textarea></div>
+        </div>
+        <details><summary>Source transcript · paste or review</summary><label class="sr-only" for="note-transcript">Source transcript</label><textarea id="note-transcript" rows="8" maxlength="1000000" placeholder="Paste a transcript, or use Add stopped capture."></textarea></details>
+        <footer class="notes-actions"><label class="sr-only" for="notes-format">Export format</label><select id="notes-format"><option value="md">Markdown</option><option value="txt">Plain text</option><option value="pdf">PDF</option></select><button type="button" id="notes-export">Export notes</button><button type="button" id="notes-delete" class="danger">Delete</button></footer>
+      </form>
+    </div>
+    <p id="notes-status" role="status" aria-live="polite"></p>
+  </dialog>
   <script src="icons.js"></script>
   <script src="renderer.js"></script>
+  <script src="brand.js"></script>
+  <script src="notebook.js"></script>
   <script src="anker-sync.js"></script>
 </body>
 </html>
