@@ -1,0 +1,64 @@
+{
+  "repository": "https://github.com/hoanhan101/algo",
+  "commit": "46d524ff83ff5fc2f4c6d2a63daa1f7b11a883ae",
+  "author": "Hoanh An",
+  "license": "MIT",
+  "problems": [
+    {
+      "id": "two-sum",
+      "title": "Two sum",
+      "topic": "Hash maps",
+      "path": "leetcode/two_sum_i_test.go",
+      "sha256": "97ab8b8e7c3a59aa10f642244afddd72b5550adafe26a214d28faf9b27cf7447"
+    },
+    {
+      "id": "merge-meetings",
+      "title": "Merge meeting times",
+      "topic": "Intervals",
+      "path": "interviewcake/merge_meetings_test.go",
+      "sha256": "311430517227e5ae14479b0b09374d3fc38f24e542dfa206e02eb94d9f5d2329"
+    },
+    {
+      "id": "linked-list-cycle",
+      "title": "Linked list cycle",
+      "topic": "Fast / slow pointers",
+      "path": "interviewcake/linked_list_cycle_test.go",
+      "sha256": "fb3c3f17451c731ea97dff10081f62c63986c3869f6199e8dc87f58dc2890e0d"
+    },
+    {
+      "id": "valid-parentheses",
+      "title": "Valid parentheses",
+      "topic": "Stacks",
+      "path": "leetcode/valid_parentheses_test.go",
+      "sha256": "c0e86b68efa172d56e835485f45a53a503bcb8f9002c29d93c8d8b3cbb82b430"
+    },
+    {
+      "id": "climbing-stairs",
+      "title": "Climbing stairs",
+      "topic": "Dynamic programming",
+      "path": "leetcode/climbing_stairs_test.go",
+      "sha256": "d675c82d7f5ee41169c574d8417fb832c0e3df175764ed25bd2ef2a67fad98a8"
+    },
+    {
+      "id": "lru-cache",
+      "title": "LRU cache",
+      "topic": "Data structures",
+      "path": "lab/lru_test.go",
+      "sha256": "ea6f88309343498dd8fc4609265feb7ba013ce13c1b748a8fbf8db618f098a4f"
+    },
+    {
+      "id": "sliding-window",
+      "title": "Longest substring with k distinct characters",
+      "topic": "Sliding windows",
+      "path": "gtci/longest_substring_k_distinct_test.go",
+      "sha256": "673aca4cf5f6cd3c34e3f4cfe6162f52b281cd380c3e8bf619a8f17323296e4d"
+    },
+    {
+      "id": "balanced-tree",
+      "title": "Balanced binary tree",
+      "topic": "Trees",
+      "path": "leetcode/balanced_binary_tree_test.go",
+      "sha256": "df8bc0f741879fdd1c452d536791b7efe09a8b08245b29d5469a068a39d945c0"
+    }
+  ]
+}

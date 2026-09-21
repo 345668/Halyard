@@ -572,6 +572,7 @@
     if (turningOn && !active) stopSystemAudio();
   });
 
+  document.addEventListener('notetaker-audio-request', () => { void startSystemAudio().catch(() => {}); });
   // Transcript toggle removed — sidebar now auto-opens with listening
 
   // Clear transcript
@@ -927,9 +928,9 @@
   }
 
   // ---- events from main --------------------------------------------------
-  cue.on('capture:state', ({ active, streaming, mode }) => {
+  cue.on('capture:state', ({ active, streaming, mode, coreActive = active, notesActive = false }) => {
     setLiveDotState(active ? 'idle' : 'off');
-    $('#stop-btn').classList.toggle('active', active);
+    $('#stop-btn').classList.toggle('active', coreActive);
     // FIX #4: Add .listening class to composer when capture is active
     composer.classList.toggle('listening', active);
     // Update history button to show active state when listening
@@ -942,6 +943,7 @@
     // Here we only start the mic (no gesture required) and stop everything on deactivate.
     if (active) {
       startMic();
+      if (notesActive) void startSystemAudio().catch(() => {});
       // Don't auto-open sidebar — user can toggle it manually
     } else {
       stopMic();
@@ -1818,7 +1820,7 @@
 
     const st = await cue.captureState();
     $('#live-dot').classList.toggle('off', !st.active);
-    $('#stop-btn').classList.toggle('active', st.active);
+    $('#stop-btn').classList.toggle('active', st.coreActive ?? st.active);
     if (!settings.onboarded) showOnboard();
   })();
 })();

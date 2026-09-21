@@ -20,13 +20,15 @@
       <button class="tb-hide" id="hide-btn"><span class="chev"></span><span>Hide</span></button>
       <div class="tb-divider"></div>
       <button class="tb-stop" id="stop-btn" title="Start / stop listening"></button>
-      <button id="notebook-btn" class="tb-text">Notebook</button>
+      <button id="notetaker-switch" class="tb-text" role="switch" aria-checked="false" title="Enable a separate note session">AI notetaker <span>Off</span></button>
+      <button id="notebook-btn" class="tb-text">Open notes</button>
       <button id="theme-toggle" class="tb-text" aria-label="Switch to dark theme">Dark</button>
       <div class="tb-divider"></div>
       <button class="tb-quit" id="quit-btn" title="Quit Halyard (⌘⇧X)"></button>
     </div>
 
     <!-- Main assistant panel -->
+    <p id="notetaker-state" class="notetaker-state" role="status">AI notetaker off · Halyard works independently</p>
     <div id="panel-wrap">
       <span id="live-dot" class="off"></span>
       <div id="stt-status" class="stt-status stt-disconnected" title="STT connection status">off</div>
@@ -341,31 +343,10 @@
     </div>
   </div>
 
-  <dialog id="notebook" aria-labelledby="notebook-heading">
-    <header class="notes-head"><div><span class="eyebrow">ANKER / HALYARD</span><h1 id="notebook-heading">Meeting notebook</h1></div><button id="notes-close" aria-label="Save and close notebook">Close</button></header>
-    <div class="notes-layout">
-      <aside class="notes-nav"><button id="notes-new">New meeting</button><button id="notes-capture">Add stopped capture</button><label for="notes-search">Find a meeting</label><input id="notes-search" type="search" placeholder="Search notes and transcripts" /><div id="notes-list"></div></aside>
-      <form id="notes-form">
-        <label for="note-title">Meeting title</label><input id="note-title" maxlength="200" placeholder="e.g. Seed round · investor introduction" />
-        <p class="notes-help">Review the transcript before generating. AI generation sends the transcript and meeting context to your selected provider. Notebook entries are not uploaded automatically.</p>
-        <div class="notes-actions"><button type="button" id="notes-generate">Generate AI draft</button><button type="submit" id="notes-save" class="primary">Save notes</button></div>
-        <label for="note-summary">Summary</label><textarea id="note-summary" rows="3" maxlength="20000" placeholder="What matters from this conversation?"></textarea>
-        <div class="notes-grid">
-          <div><label for="note-keyPoints">Key points</label><textarea id="note-keyPoints" rows="4" placeholder="One point per line"></textarea></div>
-          <div><label for="note-decisions">Decisions</label><textarea id="note-decisions" rows="4" placeholder="Record agreed decisions only"></textarea></div>
-          <div><label for="note-actionItems">Action items</label><textarea id="note-actionItems" rows="4" placeholder="Action · owner · deadline, if agreed"></textarea></div>
-          <div><label for="note-followUp">Open questions / follow-up</label><textarea id="note-followUp" rows="4" placeholder="What still needs an answer?"></textarea></div>
-        </div>
-        <details><summary>Source transcript · paste or review</summary><label class="sr-only" for="note-transcript">Source transcript</label><textarea id="note-transcript" rows="8" maxlength="1000000" placeholder="Paste a transcript, or use Add stopped capture."></textarea></details>
-        <footer class="notes-actions"><label class="sr-only" for="notes-format">Export format</label><select id="notes-format"><option value="md">Markdown</option><option value="txt">Plain text</option><option value="pdf">PDF</option></select><button type="button" id="notes-export">Export notes</button><button type="button" id="notes-delete" class="danger">Delete</button></footer>
-      </form>
-    </div>
-    <p id="notes-status" role="status" aria-live="polite"></p>
-  </dialog>
   <script src="icons.js"></script>
   <script src="renderer.js"></script>
   <script src="brand.js"></script>
-  <script src="notebook.js"></script>
+  <script src="notetaker-switch.js"></script>
   <script src="anker-sync.js"></script>
 </body>
 </html>

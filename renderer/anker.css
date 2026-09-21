@@ -96,3 +96,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media (prefers-reduced-motion: reduce) {
   .ai-text .w { opacity: 1; transform: none; }
 }
+#notetaker-switch[aria-checked="true"] { color: var(--accent); background: var(--fill-2); border-radius: 5px; }
+.notetaker-state { color: var(--tx-mut); font: 11px/1.4 var(--font); margin: 8px 20px 0; max-width: 680px; }
+.notebook-page { margin: 0; background: var(--canvas); font-family: var(--font); color: var(--tx-1); }
+.notebook-page #notebook { width: 100vw; height: 100vh; max-width: 100vw; max-height: 100vh; border: 0; border-radius: 0; margin: 0; }
+.session-bar { padding: 14px 24px; border-bottom: 1px solid var(--bd-hair); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.session-bar p { flex-basis: 100%; margin: 0; color: var(--tx-mut); font-size: 11px; line-height: 1.5; }
+#session-state { font-size: 12px; color: var(--tx-mut); }
+#session-toggle[aria-checked="true"] { background: var(--fill-2); border-color: var(--accent); }
+.practice-copy { white-space: pre-wrap; font-size: 13px; line-height: 1.6; user-select: text; }
+#practice-citation { overflow-wrap: anywhere; user-select: text; }
+#practice-attempt, #practice-feedback { font-family: ui-monospace, monospace; }
+@media (max-width: 660px) { .session-bar { padding: 12px 16px; } }
+
+.notebook-page, .notebook-page * { box-sizing: border-box; }

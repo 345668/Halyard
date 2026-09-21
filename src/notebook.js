@@ -9,6 +9,12 @@ function text(value, max, label) {
 }
 function validateNote(input) {
   const result = { title: text(input.title, 200, 'Title') || 'Untitled meeting', transcript: text(input.transcript, MAX_TEXT, 'Transcript'), summary: text(input.summary || '', 20000, 'Summary') };
+  result.workflow = input.workflow === 'technical-practice' ? 'technical-practice' : 'meeting';
+  result.sessionState = ['recording', 'paused', 'ready'].includes(input.sessionState) ? input.sessionState : 'ready';
+  result.practiceId = typeof input.practiceId === 'string' ? input.practiceId.slice(0, 100) : '';
+  if (result.workflow === 'technical-practice') require('./practice-source').getPractice(result.practiceId);
+  result.practiceAttempt = text(input.practiceAttempt || '', 20000, 'Practice attempt');
+  result.practiceFeedback = text(input.practiceFeedback || '', 40000, 'Practice feedback');
   for (const key of SECTIONS) {
     const value = input[key] || [];
     if (!Array.isArray(value) || value.length > 200) throw new Error('Use at most 200 entries per notes section.');
@@ -51,7 +57,7 @@ function createNotebook({ file, safeStorage, now = Date.now }) {
       const q = String(query).slice(0, 200).toLowerCase();
       return load().filter(n => [n.title, n.summary, n.transcript].some(v => v.toLowerCase().includes(q)))
         .slice().sort((a, b) => b.updatedAt - a.updatedAt)
-        .map(({ id, title, updatedAt, revision }) => ({ id, title, updatedAt, revision }));
+        .map(({ id, title, updatedAt, revision, workflow, sessionState }) => ({ id, title, updatedAt, revision, workflow, sessionState }));
     },
     get,
     save(input) {
@@ -74,6 +80,11 @@ function exportMarkdown(note) {
   const lines = [`# ${note.title.replace(/[\r\n]/g, ' ')}`, '', 'AI-assisted notes — review against the transcript before sharing.', '', '## Summary', note.summary || 'Not added.', ''];
   for (const [key, label] of [['keyPoints','Key points'],['decisions','Decisions'],['actionItems','Action items'],['followUp','Open questions / follow-up']]) {
     lines.push(`## ${label}`, ...(note[key].length ? note[key].map(v => `- ${v}`) : ['Not recorded.']), '');
+  }
+  if (note.workflow === 'technical-practice') {
+    const { getPractice } = require('./practice-source');
+    const source = getPractice(note.practiceId);
+    lines.push('## Technical practice attempt', note.practiceAttempt || 'Not added.', '', '## AI practice feedback', note.practiceFeedback || 'Not generated.', '', '## Source and citation', source.citation, source.url, 'MIT License · Copyright (c) 2019 Hoanh An · reference material, not model training.', '');
   }
   lines.push('## Transcript', note.transcript || 'No transcript.', '');
   return lines.join('\n');

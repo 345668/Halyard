@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"><title>Anker AI Notetaker</title><link rel="stylesheet" href="anker.css"></head>
+<body class="notebook-page"><button id="notebook-btn" hidden>Open notes</button>
+  <dialog id="notebook" aria-labelledby="notebook-heading">
+    <header class="notes-head"><div><span class="eyebrow">ANKER / HALYARD</span><h1 id="notebook-heading">AI notetaker</h1></div><button id="notes-close" aria-label="Save and close notebook">Close</button></header>
+    <section class="session-bar" aria-label="Live note session">
+      <button id="session-toggle" role="switch" aria-checked="false">Start note session</button>
+      <button id="session-finish">Finish &amp; review</button>
+      <button id="session-open">View active transcript</button>
+      <span id="session-state" role="status">Notetaker off</span>
+      <p>Uses the shared audio input without stopping Halyard. Pause stops collecting notes; Halyard keeps listening if enabled. Resume continues this meeting; finish closes it. AI drafts run only when requested. Notes collect finalized transcript turns; review content around pause/resume boundaries.</p>
+    </section>
+    <div class="notes-layout">
+      <aside class="notes-nav"><button id="notes-new">New meeting</button><button id="notes-capture">Add stopped capture</button><label for="notes-search">Find a meeting</label><input id="notes-search" type="search" placeholder="Search notes and transcripts" /><div id="notes-list"></div></aside>
+      <form id="notes-form">
+        <label for="note-workflow">Workflow</label><select id="note-workflow"><option value="meeting">Meeting notes</option><option value="technical-practice">Technical interview practice</option></select>
+        <label for="note-title">Meeting title</label><input id="note-title" maxlength="200" placeholder="e.g. Seed round · investor introduction" />
+        <section id="practice-panel" hidden>
+          <label for="practice-problem">Practice problem</label><select id="practice-problem"></select>
+          <p id="practice-question" class="practice-copy"></p>
+          <label for="practice-attempt">Your approach or code</label><textarea id="practice-attempt" rows="7" maxlength="20000" placeholder="Work through the problem, explain your reasoning and list edge cases."></textarea>
+          <p class="notes-help">These actions send only this attempt and the selected reference to your configured provider. They do not send your call transcript or organization brief. Code is reviewed, not executed.</p>
+          <div class="notes-actions"><button type="button" id="practice-hint">Give a hint</button><button type="button" id="practice-review">Review my attempt</button><button type="button" id="practice-walkthrough">Explain reference</button></div>
+          <label for="practice-feedback">AI practice feedback</label><textarea id="practice-feedback" rows="6" maxlength="40000" placeholder="Feedback appears here for you to review and save."></textarea>
+          <p id="practice-citation" class="notes-help"></p><button type="button" id="practice-source">Open cited source</button>
+          <p class="notes-help">Source: Hoanh An · hoanhan101/algo · MIT. A pinned reference collection, not model training.</p>
+        </section>
+        <p class="notes-help">Review the transcript before generating. AI generation sends the transcript and meeting context to your selected provider. Notebook entries are not uploaded automatically.</p>
+        <div class="notes-actions"><button type="button" id="notes-generate">Generate AI draft</button><button type="submit" id="notes-save" class="primary">Save notes</button></div>
+        <label for="note-summary">Summary</label><textarea id="note-summary" rows="3" maxlength="20000" placeholder="What matters from this conversation?"></textarea>
+        <div class="notes-grid">
+          <div><label for="note-keyPoints">Key points</label><textarea id="note-keyPoints" rows="4" placeholder="One point per line"></textarea></div>
+          <div><label for="note-decisions">Decisions</label><textarea id="note-decisions" rows="4" placeholder="Record agreed decisions only"></textarea></div>
+          <div><label for="note-actionItems">Action items</label><textarea id="note-actionItems" rows="4" placeholder="Action · owner · deadline, if agreed"></textarea></div>
+          <div><label for="note-followUp">Open questions / follow-up</label><textarea id="note-followUp" rows="4" placeholder="What still needs an answer?"></textarea></div>
+        </div>
+        <details><summary>Source transcript · paste or review</summary><label class="sr-only" for="note-transcript">Source transcript</label><textarea id="note-transcript" rows="8" maxlength="1000000" placeholder="Paste a transcript, or use Add stopped capture."></textarea></details>
+        <footer class="notes-actions"><label class="sr-only" for="notes-format">Export format</label><select id="notes-format"><option value="md">Markdown</option><option value="txt">Plain text</option><option value="pdf">PDF</option></select><button type="button" id="notes-export">Export notes</button><button type="button" id="notes-delete" class="danger">Delete</button></footer>
+      </form>
+    </div>
+    <p id="notes-status" role="status" aria-live="polite"></p>
+  </dialog>
+<script src="notebook.js"></script></body></html>

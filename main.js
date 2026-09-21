@@ -6,6 +6,10 @@ const path = require('path');
 const fs = require('node:fs');
 const { createNotebook, exportMarkdown, exportHtml } = require('./src/notebook');
 const { generateNotes } = require('./src/note-generation');
+const { createCaptureOwnership } = require('./src/capture-ownership');
+const { createNotetakerSession } = require('./src/notetaker-session');
+const { catalog, getPractice, generatePractice } = require('./src/practice-source');
+let notebookWindow = null, notetaker = null, quitReady = false;
 let notebook;
 let noteGenerationBusy = false;
 const os = require('os');
@@ -75,7 +79,7 @@ let flushTimer = null;
 let whisperModelManager = null;
 let localWhisperTranscriber = null;
 let activeWhisperModelId = null;
-let desiredCaptureState = false;
+const captureOwners = createCaptureOwnership({ setCapturing, publish: owners => send('capture:state', { active: state.capturing, coreActive: owners.core }) });
 let captureTransition = Promise.resolve(false);
 
 // -------- streaming STT state --------
@@ -104,6 +108,10 @@ const ringBuffers = {
 };
 
 function pushTranscript(turn) {
+  // Notebook persistence must never fail the core transcript path.
+  try { notetaker?.append(turn); } catch {}
+  // A notes-only session never changes the assistant's context or sync capture.
+  if (!captureOwners.accepts('core')) return false;
   const line = `${turn.channel === 'you' ? 'You' : 'Other participant'}: ${turn.text}\n`;
   // Never drops: a line that would exceed the cap starts a new segment.
   const appended = ankerCapture?.append(line);
@@ -114,7 +122,10 @@ function pushTranscript(turn) {
   if (transcript.length > MAX_TRANSCRIPT_TURNS) transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS);
 }
 
-function send(channel, data) { if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
+function send(channel, data) {
+  if (['transcript', 'stt:final', 'stt:interim'].includes(channel) && !captureOwners.accepts('core')) return;
+  if (channel === 'capture:state') data = { ...data, coreActive: captureOwners.snapshot().core, notesActive: captureOwners.snapshot().notetaker };
+  if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
 
 function getWhisperRuntime() {
   return locateWhisperRuntime({
@@ -130,7 +141,7 @@ function getWhisperRuntime() {
 function publishTranscript(channel, text) {
   if (!text || !text.trim()) return;
   const turn = { channel, text: text.trim(), ts: Date.now() };
-  pushTranscript(turn);
+  if (pushTranscript(turn) === false) return;
   send('transcript', turn);
   send('stt:final', { channel, text: turn.text });
 }
@@ -273,11 +284,11 @@ function createWindow() {
     }, 500);
   });
 
-  win.setTitle('Microsoft Edge Update'); // set before load
+  win.setTitle('Halyard — Anker'); // set before load
 
   win.webContents.on('did-finish-load', () => {
     win.showInactive();
-    win.setTitle('Microsoft Edge Update');
+    win.setTitle('Halyard — Anker');
     // Warn about missing content protection on old Windows builds
     if (isWindows && shouldProtect && !WIN_SUPPORTS_CONTENT_PROTECTION) {
       send('status', {
@@ -316,8 +327,7 @@ async function flushChannel(channel) {
     }
     if (res.text && res.text.trim() && res.text.trim().length > 1 && !/^[?!.,;:\-…]+$/.test(res.text.trim())) {
       const turn = { channel, text: res.text.trim(), ts: Date.now() };
-      pushTranscript(turn);
-      send('transcript', turn);
+      if (pushTranscript(turn) !== false) send('transcript', turn);
     }
   } catch (e) {
     console.log('[stt] error', e && e.message);
@@ -365,7 +375,7 @@ function initStreamingSTT() {
     const sttInstance = createStreamingSTT(settings, channel, {
       onTranscript: (ch, text) => {
         const turn = { channel: ch, text, ts: Date.now() };
-        pushTranscript(turn);
+        if (pushTranscript(turn) === false) return;
         send('transcript', turn);
         send('stt:final', { channel: ch, text });
       },
@@ -456,7 +466,7 @@ async function setCapturing(active) {
         return true;
       } catch (error) {
         state.capturing = false;
-        desiredCaptureState = false;
+
         if (error.code === 'STARTUP_CANCELLED') {
           send('stt:status', { provider: 'local', status: 'off' });
           send('capture:state', { active: false, streaming: false, mode: 'local' });
@@ -469,9 +479,13 @@ async function setCapturing(active) {
       }
     }
 
-    state.capturing = true;
-    // Try streaming first, fall back to batch
+    // Try streaming first, fall back to batch. Do not claim capture started without a speech provider.
     const streaming = initStreamingSTT();
+    if (!streaming && !createSTT(settings).available) {
+      send('status', { message: 'Configure a speech provider in Settings → Audio before listening.' });
+      return false;
+    }
+    state.capturing = true;
     if (!streaming) {
       startFlushLoop();
     }
@@ -587,17 +601,12 @@ async function runFeature(mode, userText) {
 ipcMain.handle('settings:get', () => store.getSettings());
 ipcMain.handle('settings:set', (_e, patch) => { sttDisabled = false; return store.setSettings(patch); });
 ipcMain.handle('capture:toggle', () => {
-  const targetState = !desiredCaptureState;
-  desiredCaptureState = targetState;
-  if (!targetState && !state.capturing && localWhisperTranscriber) {
-    localWhisperTranscriber.forceStop().catch(() => {});
-  }
-  captureTransition = captureTransition
-    .catch(() => state.capturing)
-    .then(() => setCapturing(targetState));
+  captureTransition = captureOwners.toggle('core').then(owners => owners.active);
+  // Preserve cancel-during-local-model-startup without cancelling another consumer.
+  if (!captureOwners.requested().active && !state.capturing && localWhisperTranscriber) localWhisperTranscriber.forceStop().catch(() => {});
   return captureTransition;
 });
-ipcMain.handle('capture:state', () => ({ active: state.capturing }));
+ipcMain.handle('capture:state', () => ({ active: state.capturing, coreActive: captureOwners.snapshot().core }));
 ipcMain.handle('whisper:models', () => getWhisperOverview());
 ipcMain.handle('whisper:model-download', async (_event, modelId) => {
   if (!whisperModelManager) throw new Error('The local Whisper model manager is not ready.');
@@ -697,11 +706,49 @@ for (const [channel, handler] of Object.entries({
   'anker:upload': () => ankerSync.upload(),
   'anker:remove': id => ankerSync.remove(id),
 })) ipcMain.handle(channel, (event, input) => { requireAnkerSender(event); return handler(input); });
+function requireNotebookSender(event) {
+  const owner = [win, notebookWindow].find(w => w && !w.isDestroyed() && event.sender === w.webContents && event.senderFrame === w.webContents.mainFrame);
+  if (!owner || !notebook || !notetaker) throw new Error('Notebook is only available in the local app.');
+}
+function publishNoteSession(status) {
+  for (const w of [win, notebookWindow]) if (w && !w.isDestroyed()) w.webContents.send('notes:session-state', status);
+}
+function openNotebookWindow() {
+  if (notebookWindow && !notebookWindow.isDestroyed()) { notebookWindow.show(); notebookWindow.focus(); return; }
+  notebookWindow = new BrowserWindow({ width: 1050, height: 820, minWidth: 480, minHeight: 500, title: 'Anker AI Notetaker', show: false,
+    webPreferences: { preload: path.join(__dirname, 'notebook-preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true } });
+  if (!process.env.CUE_NO_PROTECT && WIN_SUPPORTS_CONTENT_PROTECTION) notebookWindow.setContentProtection(true);
+  notebookWindow.loadFile(path.join(__dirname, 'renderer/notebook.html'));
+  notebookWindow.once('ready-to-show', () => notebookWindow.show());
+  notebookWindow.on('close', event => { event.preventDefault(); notebookWindow.webContents.send('notes:close-request'); });
+  notebookWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  notebookWindow.webContents.on('will-navigate', event => event.preventDefault());
+}
 // Main process owns note persistence, provider calls and all export paths.
 for (const [channel, handler] of Object.entries({
   'notes:list': query => notebook.list(query),
+  'notes:catalog': () => catalog(),
+  'notes:session-status': () => notetaker.status(),
+  'notes:session-toggle': enabled => notetaker.setEnabled(enabled === true),
+  'notes:session-finish': () => notetaker.finish(),
+  'notes:open': () => { openNotebookWindow(); return true; },
+  'notes:hide': quitting => { notebookWindow?.hide(); if (quitting === true) { quitReady = true; notebookWindow?.destroy(); app.quit(); } return true; },
+  'notes:open-source': id => shell.openExternal(getPractice(id).url),
+  'notes:practice': async input => {
+    if (noteGenerationBusy) throw new Error('A notebook AI request is already running.');
+    const note = notebook.get(input.id);
+    if (notetaker.owns(note.id) || note.revision !== input.revision) throw new Error('Finish the session and save the latest attempt first.');
+    if (note.workflow !== 'technical-practice') throw new Error('Choose the technical-practice workflow first.');
+    noteGenerationBusy = true;
+    try { return await generatePractice(createLLM(store.getSettings()), { id: note.practiceId, attempt: note.practiceAttempt, mode: input.mode }); }
+    finally { noteGenerationBusy = false; }
+  },
   'notes:get': id => notebook.get(id),
-  'notes:save': input => notebook.save(input),
+  'notes:save': input => {
+    if (input?.id && notetaker.owns(input.id)) throw new Error('Finish the active note session before editing its notes.');
+    // Lifecycle belongs to the session controller, never to the renderer.
+    return notebook.save({ ...input, sessionState: 'ready' });
+  },
   'notes:capture': async () => {
     await captureTransition;
     if (state.capturing || state.transcribing.you || state.transcribing.them) throw new Error('Stop listening and wait for transcription before adding this capture.');
@@ -715,6 +762,7 @@ for (const [channel, handler] of Object.entries({
   'notes:generate': async input => {
     if (noteGenerationBusy) throw new Error('Notes generation is already running.');
     const note = notebook.get(input.id);
+    if (notetaker.owns(note.id)) throw new Error('Finish the active note session before generating or exporting.');
     if (note.revision !== input.revision) throw new Error('Save or reopen the latest meeting before generating.');
     noteGenerationBusy = true;
     try { return await generateNotes(createLLM(store.getSettings()), note.transcript, buildMeetingContext(store.getSettings(), 'recap')); }
@@ -722,11 +770,13 @@ for (const [channel, handler] of Object.entries({
   },
   'notes:delete': async input => {
     const note = notebook.get(input.id);
+    if (notetaker.owns(note.id)) throw new Error('Finish the note session before deleting it.');
     const result = await dialog.showMessageBox(win, { type: 'question', buttons: ['Cancel', 'Delete local notes'], defaultId: 0, cancelId: 0, message: `Delete “${note.title}”?`, detail: 'This removes the local notebook entry only. Captures, queued uploads and records already in Anker are unchanged.' });
     return result.response === 1 ? notebook.remove(note.id, input.revision) : { removed: false };
   },
   'notes:export': async input => {
     const note = notebook.get(input.id);
+    if (notetaker.owns(note.id)) throw new Error('Finish the active note session before generating or exporting.');
     if (note.revision !== input.revision) throw new Error('Save the latest changes before exporting.');
     if (!['md', 'txt', 'pdf'].includes(input.format)) throw new Error('Choose Markdown, text or PDF.');
     const result = await dialog.showSaveDialog(win, { defaultPath: `${note.title.replace(/[^a-zA-Z0-9 -]/g, '').slice(0, 80) || 'meeting'}.${input.format}`, filters: [{ name: 'Meeting notes', extensions: [input.format] }] });
@@ -742,7 +792,7 @@ for (const [channel, handler] of Object.entries({
     fs.writeFileSync(result.filePath, data, { mode: 0o600 });
     return { exported: true };
   },
-})) ipcMain.handle(channel, (event, input) => { requireAnkerSender(event); return handler(input); });
+})) ipcMain.handle(channel, (event, input) => { requireNotebookSender(event); return handler(input, event); });
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
@@ -885,6 +935,7 @@ function createPermissionsWindow() {
 // -------- launch (called after permissions are confirmed) --------
 function launchApp() {
   notebook = createNotebook({ file: path.join(app.getPath('userData'), 'notebook.enc'), safeStorage });
+  notetaker = createNotetakerSession({ notebook, capture: captureOwners, publish: publishNoteSession });
   ankerSync = createAnkerSync({ file: path.join(app.getPath('userData'), 'anker-sync.enc'), safeStorage });
   ankerCapture = createCaptureBuffer({ file: path.join(app.getPath('userData'), 'capture.enc'), safeStorage, maxChars: MAX_TRANSCRIPT });
   if (isMac && app.dock) app.dock.hide();
@@ -948,6 +999,10 @@ app.whenReady().then(async () => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
+app.on('before-quit', event => {
+  if (notebookWindow && !notebookWindow.isDestroyed() && !quitReady) { event.preventDefault(); notebookWindow.show(); notebookWindow.webContents.send('notes:close-request', { quit: true }); }
+});
+
 app.on('will-quit', () => {
   // Write the tail of an in-progress capture before we go. Throttled writes
   // mean the last couple of seconds may not be on disk yet, and quitting is
@@ -965,6 +1020,10 @@ app.on('will-quit', () => {
   if (localWhisperTranscriber) localWhisperTranscriber.forceStop().catch(() => {});
 });
 app.on('window-all-closed', () => app.quit());
+
+app.on('before-quit', event => {
+  if (notebookWindow && !notebookWindow.isDestroyed() && !quitReady) { event.preventDefault(); notebookWindow.show(); notebookWindow.webContents.send('notes:close-request', { quit: true }); }
+});
 
 app.on('will-quit', () => { globalShortcut.unregisterAll(); });
 app.on('window-all-closed', (e) => {
