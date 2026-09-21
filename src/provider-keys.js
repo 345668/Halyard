@@ -1,7 +1,7 @@
 // Encrypted at-rest storage for AI-provider API keys.
 //
 // These were inherited from the interview-assistant lineage and written in
-// plaintext into cue-data.json, alongside window positions and prompt text. A
+// plaintext into halyard-data.json, alongside window positions and prompt text. A
 // settings file is world-readable to anything running as the user and ends up
 // in backups and support bundles, so provider credentials do not belong there.
 //

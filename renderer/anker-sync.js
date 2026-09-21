@@ -28,7 +28,7 @@
       label.textContent = `${item.title} · ${item.characters} characters · ${item.status}${item.error ? ` · ${item.error}` : ''}${item.retryAt > Date.now() ? ' · Wait briefly before retrying' : ''}`;
       const remove = document.createElement('button');
       remove.textContent = 'Remove local queued copy';
-      remove.onclick = () => run(() => window.cue.ankerRemove(item.id));
+      remove.onclick = () => run(() => window.halyard.ankerRemove(item.id));
       row.append(label, remove); list.append(row);
     }
     if (!state.queue.length) list.textContent = 'No queued calls. Confirmed uploads are removed from this queue.';
@@ -40,20 +40,20 @@
     buttons.forEach(button => { button.disabled = true; });
     $('anker-status').textContent = 'Working…';
     try { const state = await action(); if (state?.queue) render(state); $('anker-status').textContent = message || 'Connection status updated.'; }
-    catch (error) { $('anker-status').textContent = clean(error) || 'Anker operation failed. Your queue is retained.'; try { render(await window.cue.ankerStatus()); } catch {} }
+    catch (error) { $('anker-status').textContent = clean(error) || 'Anker operation failed. Your queue is retained.'; try { render(await window.halyard.ankerStatus()); } catch {} }
     finally { busy = false; document.querySelectorAll('[data-pane="anker"] button').forEach(button => { button.disabled = false; }); }
   }
-  $('anker-connect').onclick = () => run(async () => { const key = $('anker-key').value.trim(); $('anker-key').value = ''; return window.cue.ankerConnect(key); }, 'Connected. Check the workspace above before queueing a call.');
-  $('anker-disconnect').onclick = () => run(() => window.cue.ankerDisconnect(), 'Disconnected. Queued calls remain bound to their original account. Revoke this device in Anker to invalidate its key.');
-  $('anker-refresh').onclick = () => run(() => window.cue.ankerStatus());
-  $('anker-preview').onclick = () => run(async () => { const result = await window.cue.ankerPreview(); $('anker-transcript').textContent = result.transcript || 'No transcript yet.'; if (result.overflow) throw new Error('Capture exceeded the upload limit; partial sync is blocked.'); }, 'Review the transcript before queueing.');
-  $('anker-queue').onclick = () => run(async () => { const state = await window.cue.ankerQueue({ title: $('anker-title').value.trim(), consent: $('anker-consent').checked }); $('anker-consent').checked = false; return state; }, 'Capture saved to the encrypted queue. Choose Upload queued calls when ready.');
-  $('anker-upload').onclick = () => run(() => window.cue.ankerUpload(), 'Upload pass finished. Pending retries remain in the queue. Open Anker to review saved calls.');
-  document.querySelector('[data-tab="anker"]').addEventListener('click', () => run(() => window.cue.ankerStatus()));
+  $('anker-connect').onclick = () => run(async () => { const key = $('anker-key').value.trim(); $('anker-key').value = ''; return window.halyard.ankerConnect(key); }, 'Connected. Check the workspace above before queueing a call.');
+  $('anker-disconnect').onclick = () => run(() => window.halyard.ankerDisconnect(), 'Disconnected. Queued calls remain bound to their original account. Revoke this device in Anker to invalidate its key.');
+  $('anker-refresh').onclick = () => run(() => window.halyard.ankerStatus());
+  $('anker-preview').onclick = () => run(async () => { const result = await window.halyard.ankerPreview(); $('anker-transcript').textContent = result.transcript || 'No transcript yet.'; if (result.overflow) throw new Error('Capture exceeded the upload limit; partial sync is blocked.'); }, 'Review the transcript before queueing.');
+  $('anker-queue').onclick = () => run(async () => { const state = await window.halyard.ankerQueue({ title: $('anker-title').value.trim(), consent: $('anker-consent').checked }); $('anker-consent').checked = false; return state; }, 'Capture saved to the encrypted queue. Choose Upload queued calls when ready.');
+  $('anker-upload').onclick = () => run(() => window.halyard.ankerUpload(), 'Upload pass finished. Pending retries remain in the queue. Open Anker to review saved calls.');
+  document.querySelector('[data-tab="anker"]').addEventListener('click', () => run(() => window.halyard.ankerStatus()));
 
   // ── live assist ───────────────────────────────────────────────────────────
   $('anker-live-assist').onchange = event => run(
-    () => window.cue.ankerLiveAssist(event.target.checked),
+    () => window.halyard.ankerLiveAssist(event.target.checked),
     event.target.checked
       ? 'Live assist on. Asking sends a window of the running transcript to your workspace.'
       : 'Live assist off. Nothing is sent during calls.',
@@ -88,7 +88,7 @@
     messages.appendChild(answer);
     messages.scrollTop = messages.scrollHeight;
     try {
-      const result = await window.cue.ankerAsk(question);
+      const result = await window.halyard.ankerAsk(question);
       answer.textContent = result.answer || 'Anker had nothing to add.';
       const source = document.createElement('div');
       source.className = 'ai-text small';
@@ -111,5 +111,5 @@
   // Reflect the stored state at startup, so the button is correct before the
   // settings pane has ever been opened. Failure here is silent on purpose:
   // the overlay must not open with an error over a locked credential store.
-  window.cue.ankerStatus().then(render).catch(() => {});
+  window.halyard.ankerStatus().then(render).catch(() => {});
 })();

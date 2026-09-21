@@ -23,11 +23,11 @@ cleared by writing code.
 
 | # | Finding | Severity | Blocked on |
 | --- | --- | --- | --- |
-| 1 | Electron 33 is 11 majors behind and receives no security patches | **Critical** | Engineering |
+| 1 | ~~Electron 33 is 11 majors behind and receives no security patches~~ | ~~**Critical**~~ | **Fixed 2026-09-19** |
 | 2 | No code signing certificate — macOS will refuse to open the app | **Critical** | Apple Developer account |
 | 3 | No release has ever been published; the download page has nothing to serve | **High** | 1 + 2 |
 | 4 | No auto-update mechanism of any kind | **High** | Engineering |
-| 5 | The app still calls itself "cue" and asks for your resume | **High** | Engineering |
+| 5 | The app still calls itself "Halyard" and asks for your resume | **High** | Engineering |
 | 6 | Windows builds are unsigned — SmartScreen will warn every user | Medium | Code-signing certificate |
 | 7 | ~~`@xmldom/xmldom` high-severity advisories in the dependency tree~~ | ~~Medium~~ | **Fixed 2026-09-19** |
 | 8 | The in-app "source" link points at the archived repository | Low | Engineering |
@@ -47,11 +47,17 @@ This matters more here than for a typical desktop app. This one captures the
 screen, the microphone and system audio, and holds API keys for Anthropic,
 OpenAI and Google. It is the highest-value process on the user's machine.
 
-**Work:** 33 → 44 crosses eleven majors. Expect real breakage around
-`session`/permission handlers, `desktopCapturer` (which this app leans on
-heavily), and the `screen`/overlay behaviour the invisible window depends on.
-Plan it as its own piece of work with the 151 tests as the safety net, not as a
-version bump in the release commit.
+**Fixed on 2026-09-19** — see
+[electron-44-migration-2026-09-19.md](electron-44-migration-2026-09-19.md).
+
+I expected real breakage around `session`/permission handlers, `desktopCapturer`
+and the overlay window. There was none: the only change required was the version
+itself. The one breaking change that does apply (v39 requiring
+`NSAudioCaptureUsageDescription` on macOS) was already satisfied, because
+`electron-builder.cjs` had set that key all along.
+
+Live capture and the STT path remain untested — running them records the
+microphone and screen — so one real call is still owed before release.
 
 ## 2. No code signing — **Critical, and not a code problem**
 
@@ -107,24 +113,24 @@ auth model does not fit an updater (it needs an unauthenticated, cacheable feed
 per channel), so this needs either a signed-URL feed or a separate token — worth
 designing before building.
 
-## 5. It is still "cue" — **High**
+## 5. It is still "Halyard" — **High**
 
 The installer says *Anker Call Intelligence*, and then the app opens a window
-titled **cue**, with a quit button reading *Quit cue*, and settings panes asking
+titled **Halyard**, with a quit button reading *Quit Halyard*, and settings panes asking
 the user to paste their **resume** and the **job description for the role you're
 interviewing for**.
 
 Counted in the current tree:
 
-| Area | "cue" | "interview" |
+| Area | "Halyard" | "interview" |
 | --- | --- | --- |
 | `renderer/` | 130 | 15 |
 | `src/` | 37 | 31 |
 | `README.md` | 50 | 2 |
 | `main.js` | 11 | 3 |
 
-The identifiers are the same story: package `name: "cue"`, `author: "cue"`,
-`appId: "com.cue.overlay"`.
+The identifiers are the same story: package `name: "Halyard"`, `author: "Halyard"`,
+`appId: "com.anker.halyard"`.
 
 Two decisions are tangled here and should be separated. Renaming strings is
 mechanical. Deciding whether the **interview-assistant feature set** (resume

@@ -40,7 +40,7 @@ The Anker key and queued transcripts are stored in `anker-sync.enc` under Electr
 
 ## Native builds and private delivery
 
-Use the existing electron-builder targets. Set `CUE_BUNDLE_WHISPER=1` when building a companion that includes local transcription; runtime preparation/verification must finish before packaging. macOS needs valid Developer ID signing and notarization; Windows needs the publisher's signing certificate before production distribution. This development environment has not produced or validated signed installers.
+Use the existing electron-builder targets. Set `HALYARD_BUNDLE_WHISPER=1` when building a companion that includes local transcription; runtime preparation/verification must finish before packaging. macOS needs valid Developer ID signing and notarization; Windows needs the publisher's signing certificate before production distribution. This development environment has not produced or validated signed installers.
 
 The platform can stream approved binaries from a dedicated private Vercel Blob store after sign-in. Do not use public GitHub release URLs as the private delivery boundary. Publish immutable versioned objects and record their exact SHA-256, byte size, platform and version in the platform release manifest only after native verification. Include this source branch/version and GPL license with the release.
 

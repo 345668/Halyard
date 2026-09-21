@@ -1,19 +1,33 @@
 const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, safeStorage } = require('electron');
 const { randomUUID } = require('node:crypto');
+
+// Before anything resolves a path. app.getPath('userData') is derived from the
+// app's name, and this used to be set inside whenReady() — long after
+// src/store.js had already computed where to read settings from, so a dev run
+// stored data under the package name while the menu bar said something else.
+// Setting it here makes the two agree, in a dev run and a packaged build alike,
+// and gives the migration below a stable destination.
+app.setName('Halyard');
+const { migrateLegacyUserData } = require('./src/user-data-migration');
+migrateLegacyUserData({ userDataPath: app.getPath('userData') });
+
 const { createAnkerSync, MAX_TRANSCRIPT } = require('./src/anker-sync');
 const { createCaptureBuffer } = require('./src/capture-buffer');
 const path = require('path');
 const os = require('os');
 const store = require('./src/store');
 const { captureScreenshot } = require('./src/screen');
-const { createSTT } = require('./src/stt');
+const { createSTT, looksLikeHallucination } = require('./src/stt');
 const { parseDocumentFile } = require('./src/resume');
 const { createLLM } = require('./src/llm');
 const { MODES } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
+const { createEchoFilter } = require('./src/echo-filter');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
 const { buildInterviewContext, detectCategory } = require('./src/interview-context');
+const rollingSummary = require('./src/rolling-summary');
+const { createBriefFolder } = require('./src/brief-folder');
 const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
 
 // macOS system-audio loopback (the "them" channel via getDisplayMedia) does not
@@ -23,6 +37,19 @@ const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLi
 // harmless no-op. Must run before app is ready.
 if (process.platform === 'darwin') {
   app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,MacSckSystemAudioLoopbackOverride');
+  // And on macOS 14.2+ it needs one feature switched OFF.
+  //
+  // Chromium changed the default there from ScreenCaptureKit to Apple's
+  // CoreAudio Tap ("Catap"). The tap yields a live audio track that delivers
+  // digital silence: measured here as 201 frames of 8192 bytes at the correct
+  // rate, peak RMS 0.0, on a capture where the microphone channel read a
+  // healthy 2525 mean RMS. Nothing in the track, the worklet or the frame
+  // counters distinguishes it from a working channel — see the audio meter's
+  // silentFrames, which exists because of this.
+  //
+  // Electron documents the switch for exactly this. Turning the tap off falls
+  // back to the ScreenCaptureKit path, which is the one that works.
+  app.commandLine.appendSwitch('disable-features', 'MacCatapLoopbackAudioForScreenShare');
 }
 const { WhisperModelManager } = require('./src/whisper-model-manager');
 const { requireWhisperModel } = require('./src/whisper-model-catalog');
@@ -30,7 +57,7 @@ const { locateWhisperRuntime } = require('./src/whisper-runtime');
 const { LocalWhisperTranscriber } = require('./src/local-whisper-transcriber');
 
 let win = null;
-// Which global shortcuts cue actually holds. `globalShortcut.register` returns
+// Which global shortcuts Halyard actually holds. `globalShortcut.register` returns
 // false when another application already owns the combination, and nothing used
 // to look at that — so the only symptom was a key that did nothing. Iris reads
 // this and can say which key is taken instead of guessing from a screenshot.
@@ -61,11 +88,25 @@ let ankerSync = null;
 // replaces the in-memory ankerTranscript/ankerOverflow pair, which lost the
 // conversation on a crash and silently discarded everything past 60k chars.
 let ankerCapture = null;
-const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal pace
+// Overridable so the rolling brief can be exercised without holding a
+// 35-minute conversation to evict 200 turns. Bounded on both sides: a cap of 0
+// would discard every turn, and an unbounded one defeats the eviction the
+// brief exists to compensate for.
+function envInt(name, fallback, min, max) {
+  const raw = Number.parseInt(process.env[name] || '', 10);
+  return Number.isFinite(raw) && raw >= min && raw <= max ? raw : fallback;
+}
+const MAX_TRANSCRIPT_TURNS = envInt('HALYARD_MAX_TRANSCRIPT_TURNS', 200, 4, 5000); // ~30–40 minutes at normal pace
+const FOLD_DELAY_MS = envInt('HALYARD_FOLD_DELAY_MS', 20000, 1000, 600000); // fold during a lull, not between a question and its answer
 const FLUSH_MS = 900;
 const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
 const MIN_BYTES = Math.floor(16000 * 2 * 0.12); // ~0.12s
 const RMS_GATE = 180;
+// Speaker bleed onto the microphone channel. On by default because the record
+// being wrong is worse than it being untidy; HALYARD_ECHO_FILTER=0 turns it off
+// for anyone who would rather keep every word and judge for themselves.
+const echoFilter = createEchoFilter();
+const echoEnabled = process.env.HALYARD_ECHO_FILTER !== '0';
 let flushTimer = null;
 let whisperModelManager = null;
 let localWhisperTranscriber = null;
@@ -106,8 +147,25 @@ function pushTranscript(turn) {
     send('anker:segmented', { pendingSegments: appended.pendingSegments });
   }
   transcript.push(turn);
-  if (transcript.length > MAX_TRANSCRIPT_TURNS) transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS);
+  if (transcript.length > MAX_TRANSCRIPT_TURNS) {
+    // Evicted turns used to be discarded outright, so in a ninety-minute
+    // interview the first hour was destroyed at the source - not merely absent
+    // from the prompt. `recap`, which asks for the whole transcript, silently
+    // recapped the last half hour. They are held for folding into the brief
+    // instead.
+    briefFolder.push(transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS));
+  }
 }
+
+// -------- rolling conversation brief --------
+// Orchestration lives in src/brief-folder.js so it can be exercised without
+// Electron; this only supplies the model, the busy check and the timing.
+const briefFolder = createBriefFolder({
+  createLLM: () => createLLM(store.getSettings()),
+  isBusy: () => state.busy,
+  delayMs: FOLD_DELAY_MS,
+  onError: (message) => console.log('[brief] fold failed', message),
+});
 
 function send(channel, data) { if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
 
@@ -124,7 +182,25 @@ function getWhisperRuntime() {
 
 function publishTranscript(channel, text) {
   if (!text || !text.trim()) return;
+  // Local Whisper reached this without a hallucination filter, while both
+  // cloud paths had one (src/stt.js for batch, src/stt-streaming.js for
+  // streaming). whisper.cpp emits "you", "Thank you." and similar on near
+  // silence, and a real capture produced five "you" lines that went into the
+  // durable buffer — and would have been uploaded to Anker as part of a call
+  // transcript.
+  if (looksLikeHallucination(text)) return;
   const turn = { channel, text: text.trim(), ts: Date.now() };
+  // Without headphones the microphone hears the speakers, and the other
+  // party's words arrive on the user's channel. Harmless noise for a copilot,
+  // corruption for a record: it says someone said something they did not.
+  if (channel === 'them') {
+    echoFilter.noteRemote(turn.text, turn.ts);
+  } else if (echoEnabled && echoFilter.isEcho(turn.text, turn.ts)) {
+    // Logged, counted and surfaced in the capture report — never silent. A
+    // filter that is eating real speech has to be visible.
+    console.log(`[halyard] suppressed an echo of the other party on "you": ${turn.text.slice(0, 80)}`);
+    return;
+  }
   pushTranscript(turn);
   send('transcript', turn);
   send('stt:final', { channel, text: turn.text });
@@ -241,13 +317,13 @@ function createWindow() {
   // Fix 2: Only call setContentProtection if the OS supports it.
   // On Windows, WDA_EXCLUDEFROMCAPTURE requires build 19041+ (Windows 10 May 2020 Update).
   // On older builds we skip it silently to avoid a no-op and send a warning to the renderer.
-  const shouldProtect = !process.env.CUE_NO_PROTECT;
+  const shouldProtect = !process.env.HALYARD_NO_PROTECT;
   if (shouldProtect) {
     if (WIN_SUPPORTS_CONTENT_PROTECTION) {
       win.setContentProtection(true);
     } else {
       // Will notify the renderer after it loads
-      console.log(`[cue] Windows build ${WIN_BUILD} < 19041 — setContentProtection not supported. Window may appear in screen shares.`);
+      console.log(`[halyard] Windows build ${WIN_BUILD} < 19041 — setContentProtection not supported. Window may appear in screen shares.`);
     }
   }
 
@@ -281,7 +357,7 @@ function createWindow() {
     }
   });
   win.webContents.on('render-process-gone', (_e, d) => {
-    console.log('[cue] renderer gone', JSON.stringify(d));
+    console.log('[halyard] renderer gone', JSON.stringify(d));
     recordEvent({ level: 'fatal', event: 'renderer_gone', code: d && d.reason, msg: 'renderer process ended: ' + JSON.stringify(d), frame: 'BrowserWindow' });
   });
 }
@@ -301,7 +377,10 @@ async function flushChannel(channel) {
     const settings = store.getSettings();
     const stt = createSTT(settings);
     if (!stt.available) {
-      if (!sttDisabled) { sttDisabled = true; send('status', { message: 'No transcription key set. Add an OpenAI (Whisper), Deepgram, or Gemini key in Settings to enable listening. Screen/LeetCode features work without it.' }); }
+      // The reason comes from createSTT, which knows which provider was
+      // chosen. Telling a local-only install to add a cloud key was both wrong
+      // and the opposite of what that install is for.
+      if (!sttDisabled) { sttDisabled = true; send('status', { message: stt.unavailableReason }); }
       return;
     }
     const res = await stt.transcribe(pcm);
@@ -322,10 +401,69 @@ async function flushChannel(channel) {
   }
 }
 
+// -------- cloud -> local fallback --------
+//
+// One direction only. Cloud failing to local moves audio TOWARD the machine, so
+// it discloses nothing that was not already disclosed and can be automatic.
+// Local failing to cloud must never be automatic: it would send audio the user
+// deliberately kept on the device, at the moment they are least able to notice.
+// That promise is already made in startLocalWhisper's error message, and this
+// must not quietly break it.
+let localFallbackEngaged = false;
+
+/** The installed model to fall back to, or null. Checked BEFORE announcing a
+ *  switch: a fallback to a model that has to be downloaded would stall a call
+ *  that is already failing, which is worse than stopping cleanly. */
+async function localFallbackModel(settings) {
+  if (!whisperModelManager) return null;
+  const runtime = getWhisperRuntime();
+  if (!runtime.available) return null;
+  const modelId = (settings.localWhisper && settings.localWhisper.modelId) || 'base.en';
+  try {
+    await whisperModelManager.verifyInstalledModel(modelId);
+    return modelId;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Switch a failing cloud provider to local Whisper for the rest of the call.
+ * Returns whether it took. Deliberately one-shot: a provider that fails once
+ * tends to fail again, and bouncing between engines mid-conversation produces
+ * a transcript that reads as if two people wrote it.
+ */
+async function fallBackToLocal(provider, reason) {
+  if (localFallbackEngaged || localWhisperTranscriber || !state.capturing) return false;
+  const settings = store.getSettings();
+  if ((settings.sttProvider || 'auto') === 'local') return false; // already there
+  const modelId = await localFallbackModel(settings);
+  if (!modelId) return false;
+
+  localFallbackEngaged = true;
+  try {
+    stopStreamingSTT();
+    stopFlushLoop();
+    await startLocalWhisper(settings);
+    sttDisabled = false;
+    // Announced, never silent: accuracy and latency change, and the transcript
+    // will visibly differ from what came before it.
+    send('status', { message: `${provider} transcription failed (${reason}). Continuing on local Whisper (${modelId}) for the rest of this call — audio stays on this device.` });
+    recordEvent({ level: 'warn', event: 'stt_fell_back_to_local', msg: reason, frame: 'fallBackToLocal', context: { provider, modelId } });
+    return true;
+  } catch (error) {
+    // It did not take; let the caller report the original failure rather than
+    // leaving the user believing local picked it up.
+    localFallbackEngaged = false;
+    console.log('[stt] local fallback failed', error && error.message);
+    return false;
+  }
+}
+
 function handleSttError(err, settings) {
   console.log('[stt] error', err.provider, err.status, err.code, err.message);
   // Recorded before the early return, because the second and hundredth
-  // occurrence still tell you the state cue is stuck in.
+  // occurrence still tell you the state Halyard is stuck in.
   recordEvent({
     level: 'error',
     event: 'stt_rejected',
@@ -338,11 +476,16 @@ function handleSttError(err, settings) {
   const isQuota = err.status === 429 || err.code === 'RESOURCE_EXHAUSTED' || (err.message && err.message.includes('Quota exceeded'));
   const noAccess = err.status === 403 || err.status === 401 || err.code === 'model_not_found' || isQuota;
   sttDisabled = true; // stop hammering the API every few seconds
-  if (noAccess) {
-    send('status', { message: `Transcription off: your ${err.provider} key was rejected or hit a quota limit. Update your key in Settings to resume.` });
-  } else {
-    send('status', { message: 'Transcription error (' + err.provider + '): ' + err.message });
-  }
+  // Try local before telling the user transcription is off: a working local
+  // model makes this a provider switch rather than a dead call.
+  fallBackToLocal(err.provider, err.message || 'provider error').then((took) => {
+    if (took) return;
+    if (noAccess) {
+      send('status', { message: `Transcription off: your ${err.provider} key was rejected or hit a quota limit. Update your key in Settings to resume.` });
+    } else {
+      send('status', { message: 'Transcription error (' + err.provider + '): ' + err.message });
+    }
+  });
 }
 
 function startFlushLoop() {
@@ -372,11 +515,16 @@ function initStreamingSTT() {
         const batchFallbackAvailable = createSTT(settings).available;
         stopStreamingSTT(); // close WebSockets and clear keep-alive intervals
         if (batchFallbackAvailable) {
+          // Same provider, same key — a dropped socket does not mean the HTTP
+          // path is gone, so this stays the first choice.
           send('status', { message: `Streaming transcription (${err.provider}) error: ${err.message}. Falling back to batch mode.` });
           startFlushLoop();
-        } else if (!sttDisabled) {
-          sttDisabled = true;
-          send('status', { message: `Transcription stopped (${err.provider}): ${err.message}. The selected provider has no batch fallback.` });
+        } else {
+          fallBackToLocal(err.provider, err.message || 'stream error').then((took) => {
+            if (took || sttDisabled) return;
+            sttDisabled = true;
+            send('status', { message: `Transcription stopped (${err.provider}): ${err.message}. No batch or local fallback is available.` });
+          });
         }
         streamingMode = false;
       },
@@ -434,19 +582,20 @@ function routeAudio(channel, pcmBuffer) {
 
 // -------- capture toggle --------
 // Mic + system audio are both captured in the RENDERER (getUserMedia for the mic,
-// getDisplayMedia loopback for system audio) so they run inside cue's own process
-// and use cue's own Screen-Recording grant — no separate helper binary to authorize.
+// getDisplayMedia loopback for system audio) so they run inside Halyard's own process
+// and use Halyard's own Screen-Recording grant — no separate helper binary to authorize.
 async function setCapturing(active) {
   if (active === state.capturing) return state.capturing;
 
   if (active) {
+    resetAudioMeter();
     sttDisabled = false; // reset on re-enable
     const settings = store.getSettings();
     if ((settings.sttProvider || 'auto') === 'local') {
       try {
         await startLocalWhisper(settings);
         state.capturing = true;
-        console.log('[cue] capture started, mode: local');
+        console.log('[halyard] capture started, mode: local');
         send('capture:state', { active: true, streaming: false, mode: 'local' });
         return true;
       } catch (error) {
@@ -470,12 +619,19 @@ async function setCapturing(active) {
     if (!streaming) {
       startFlushLoop();
     }
-    console.log('[cue] capture started, mode:', streaming ? 'streaming' : 'batch');
+    console.log('[halyard] capture started, mode:', streaming ? 'streaming' : 'batch');
     send('capture:state', { active: true, streaming: streamingMode, mode: streaming ? 'streaming' : 'batch' });
     return true;
   }
 
   state.capturing = false;
+  // The one-shot fallback is per call, not per process: the next conversation
+  // starts on the user's chosen provider again, rather than silently inheriting
+  // local because an earlier call had a bad minute.
+  localFallbackEngaged = false;
+  sileroChannels.clear();
+  echoFilter.reset();
+  briefFolder.reset();
   stopFlushLoop();
   stopStreamingSTT();
   buffers.you = []; buffers.them = [];
@@ -530,16 +686,20 @@ async function runFeature(mode, userText) {
       catch (e) {
         recordEvent({ level: 'error', event: 'screen_capture_failed', msg: e && e.message ? e.message : String(e), frame: 'captureScreenshot', context: { mode } });
         const message = process.platform === 'darwin'
-          ? 'Screen capture needs permission — grant Screen Recording to cue in System Settings.'
+          ? 'Screen capture needs permission — grant Screen Recording to Halyard in System Settings.'
           : process.platform === 'win32'
-            ? 'Screen capture failed. Make sure cue is not blocked by Windows privacy or security software, then try again.'
+            ? 'Screen capture failed. Make sure Halyard is not blocked by Windows privacy or security software, then try again.'
             : 'Screen capture failed. Check your desktop capture permissions, then try again.';
         send('status', { message });
       }
     }
 
     const settingsForPrompt = store.getSettings();
-    const contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript);
+    let contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript);
+    // The brief carries the part of the call that no longer fits in the live
+    // window. Labelled as summarised so the model does not quote it as speech.
+    const briefBlock = briefFolder.block();
+    if (briefBlock) contextBlock = briefBlock + '\n\n' + contextBlock;
     const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
     const built = def.build({ transcript, userText: userText || '' });
 
@@ -592,7 +752,20 @@ ipcMain.handle('capture:toggle', () => {
     .then(() => setCapturing(targetState));
   return captureTransition;
 });
-ipcMain.handle('capture:state', () => ({ active: state.capturing }));
+ipcMain.handle('capture:state', () => ({
+  active: state.capturing,
+  audio: audioMeterReport(),
+  // Turns dropped as speaker bleed. Reported rather than merely logged: a
+  // filter that removes speech has to be answerable for how much, and a count
+  // climbing on a call where the user is wearing headphones is the signal that
+  // it is taking real turns.
+  echo: { enabled: echoEnabled, ...echoFilter.report },
+  // The brief is otherwise invisible from outside the main process, which made
+  // it impossible to see whether a fold had ever produced anything. The UI will
+  // want this too — a user should be able to see what the assistant still
+  // remembers from earlier in a long call.
+  brief: { text: briefFolder.getBrief(), pending: briefFolder.pendingCount() },
+}));
 ipcMain.handle('whisper:models', () => getWhisperOverview());
 ipcMain.handle('whisper:model-download', async (_event, modelId) => {
   if (!whisperModelManager) throw new Error('The local Whisper model manager is not ready.');
@@ -693,8 +866,190 @@ for (const [channel, handler] of Object.entries({
   'anker:remove': id => ankerSync.remove(id),
 })) ipcMain.handle(channel, (event, input) => { requireAnkerSender(event); return handler(input); });
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
-ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
-ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
+// Audio-path counters. The renderer cannot be instrumented from outside —
+// window.halyard is a frozen contextBridge object — so the only honest place to
+// measure what actually arrives is here, at the receiving end.
+const blankChannel = () => ({
+  frames: 0, bytes: 0, rmsSum: 0, rmsFrames: 0, peak: 0, silentFrames: 0,
+  utterances: 0, utteranceMs: 0,
+});
+const audioMeter = { you: blankChannel(), them: blankChannel(), startedAt: 0 };
+
+/** A frame whose RMS is below this carries no signal a VAD could use. Digital
+ *  silence is 0; a live but quiet room still reads in the tens. */
+const SILENT_RMS = 3;
+
+function meterAudio(channel, arrayBuffer) {
+  if (!audioMeter.startedAt) audioMeter.startedAt = Date.now();
+  const m = audioMeter[channel];
+  m.frames += 1;
+  m.bytes += (arrayBuffer && arrayBuffer.byteLength) || 0;
+  // Frames arriving is not the same as audio arriving, and the difference is
+  // invisible in a frame count. macOS loopback fails this exact way: the track
+  // is live, frames flow at the right rate and size, and every sample is zero.
+  // Counting frames alone would report that as a working channel.
+  if (arrayBuffer && arrayBuffer.byteLength) {
+    try {
+      const level = rms16(Buffer.from(arrayBuffer));
+      m.rmsSum += level;
+      m.rmsFrames += 1;
+      if (level > m.peak) m.peak = level;
+      if (level < SILENT_RMS) m.silentFrames += 1;
+    } catch { /* a malformed frame must not take the capture down */ }
+  }
+}
+/**
+ * A segment Silero released, counted apart from capture frames.
+ *
+ * These used to go through meterAudio() under the same channel, which mixed
+ * two different things into one counter: a 54-second capture reported 182
+ * "frames" on `you` averaging 15.5 KB against an expected 8 KB, because some of
+ * them were utterances. It did accidentally reveal that `them` released none —
+ * its byte count was an exact multiple of the frame size — but that is a
+ * deduction no one should have to make from a counter that is supposed to
+ * answer the question directly.
+ */
+function meterUtterance(channel, byteLength) {
+  const m = audioMeter[channel];
+  if (!m) return;
+  m.utterances += 1;
+  m.utteranceMs += Math.round(byteLength / 32); // 16 kHz mono Int16: 32 bytes per ms
+}
+/** Zeroed when capture starts, or the rate is averaged over the idle minutes
+ *  between sessions and reads as a regression that is not there — it showed
+ *  2.98 frames/sec against an expected 3.91 while the audio path was fine. */
+function resetAudioMeter() {
+  audioMeter.you = blankChannel();
+  audioMeter.them = blankChannel();
+  audioMeter.startedAt = 0;
+}
+function audioMeterReport() {
+  const seconds = audioMeter.startedAt ? (Date.now() - audioMeter.startedAt) / 1000 : 0;
+  const per = (n) => (seconds ? Number((n / seconds).toFixed(2)) : 0);
+  const describe = (m) => ({
+    frames: m.frames,
+    bytes: m.bytes,
+    framesPerSec: per(m.frames),
+    meanRms: m.rmsFrames ? Number((m.rmsSum / m.rmsFrames).toFixed(1)) : 0,
+    peakRms: Number(m.peak.toFixed(1)),
+    // The one number that separates "nothing was captured" from "nothing was
+    // said": all frames silent means the stream is connected and empty.
+    silentFrames: m.silentFrames,
+    utterances: m.utterances,
+    meanUtteranceMs: m.utterances ? Math.round(m.utteranceMs / m.utterances) : 0,
+  });
+  return {
+    seconds: Number(seconds.toFixed(1)),
+    you: describe(audioMeter.you),
+    them: describe(audioMeter.them),
+    // 16 kHz mono Int16 in 4096-sample frames: 3.91 frames/sec, 8192 bytes each.
+    expected: { framesPerSec: 3.91, frameBytes: 8192, silentRms: SILENT_RMS }
+  };
+}
+
+// Which channels Silero is deciding boundaries for.
+//
+// This was a single boolean set by the first utterance to arrive, and both
+// halves of that were wrong.
+//
+// Per process rather than per channel: `system:pcm` had no gate at all, so
+// once Silero attached to `them` its audio went to the transcriber twice —
+// once as a model-segmented utterance and once re-segmented by the energy
+// path. The duplication is visible in a real capture, where a Them block ends
+// with the sentence the next block opens with.
+//
+// Set on the first utterance rather than on attachment: when speech never
+// pauses, Silero raises no boundary, so the flag never set and the energy VAD
+// ran the whole call. Measured: 133 seconds of continuous audio on `you`,
+// silentFrames 0, zero Silero utterances, five transcriptions — all from the
+// fallback, with nothing to say the better VAD had stood by unused.
+//
+// Attachment is the honest signal: the renderer says when a model is running
+// on a channel, and only that channel stops using the energy path. Cleared per
+// capture so a session that loses the model does not stay degraded for the
+// rest of the process.
+const sileroChannels = new Set();
+
+/** True when the model owns this channel's boundaries and the energy path must
+ *  not also segment it. Streaming providers are exempt: they want continuous
+ *  audio rather than segments. */
+function sileroOwns(channel) {
+  return sileroChannels.has(channel) && !streamingMode;
+}
+
+ipcMain.on('vad:attached', (_e, payload) => {
+  const channel = payload?.channel === 'them' ? 'them' : 'you';
+  if (sileroChannels.has(channel)) return;
+  sileroChannels.add(channel);
+  console.log(`[halyard] Silero VAD is driving segmentation on "${channel}"; energy VAD stood down`);
+});
+
+ipcMain.on('vad:detached', (_e, payload) => {
+  const channel = payload?.channel === 'them' ? 'them' : 'you';
+  if (sileroChannels.delete(channel)) {
+    console.log(`[halyard] Silero VAD released "${channel}"; energy VAD is segmenting again`);
+  }
+});
+
+ipcMain.on('vad:speech', (_e, payload) => {
+  if (!state.capturing) return;
+  const channel = payload?.channel === 'them' ? 'them' : 'you';
+  send('vad:state', { channel, speaking: payload?.speaking === true });
+});
+
+// A complete utterance, already segmented by the model. It goes straight to
+// transcription: there is no energy threshold left to fragment it, and no
+// segmenter to hold it until a silence that may never register.
+ipcMain.on('vad:utterance', async (_e, payload) => {
+  if (!state.capturing || !payload?.pcm) return;
+  const channel = payload.channel === 'them' ? 'them' : 'you';
+  const pcm = Buffer.from(payload.pcm);
+  if (pcm.length < 3200) return; // under ~100 ms is not a turn
+  // Belt and braces: an utterance can only come from an attached model, so if
+  // the attach signal was somehow missed this channel still stops being
+  // double-segmented.
+  if (!sileroChannels.has(channel)) {
+    sileroChannels.add(channel);
+    console.log(`[halyard] Silero VAD is driving segmentation on "${channel}" (inferred from an utterance)`);
+  }
+  meterUtterance(channel, pcm.length);
+  try {
+    if (localWhisperTranscriber) {
+      localWhisperTranscriber.pushUtterance
+        ? localWhisperTranscriber.pushUtterance(channel, pcm)
+        : localWhisperTranscriber.push(channel, pcm);
+      return;
+    }
+    if (streamingMode && streamingSTT[channel]) { streamingSTT[channel].sendAudio(payload.pcm); return; }
+    const settings = store.getSettings();
+    const stt = createSTT(settings);
+    if (!stt.available) {
+      if (!sttDisabled) { sttDisabled = true; send('status', { message: stt.unavailableReason }); }
+      return;
+    }
+    const result = await stt.transcribe(pcm);
+    if (result.error) { handleSttError(result.error, settings); return; }
+    if (result.text && result.text.trim()) publishTranscript(channel, result.text);
+  } catch (error) {
+    console.log('[halyard] utterance transcription failed', error && error.message);
+  }
+});
+
+ipcMain.on('mic:pcm', (_e, arrayBuffer) => {
+  if (!state.capturing) return;
+  meterAudio('you', arrayBuffer);
+  // Once Silero is driving, the raw stream is only needed by the streaming
+  // providers, which want continuous audio rather than segments.
+  if (sileroOwns('you')) return;
+  routeAudio('you', arrayBuffer);
+});
+ipcMain.on('system:pcm', (_e, arrayBuffer) => {
+  if (!state.capturing) return;
+  meterAudio('them', arrayBuffer);
+  // Same gate as the microphone. Without it this channel was segmented twice.
+  if (sileroOwns('them')) return;
+  routeAudio('them', arrayBuffer);
+});
 ipcMain.on('mouse:ignore', (_e, v) => { if (win) win.setIgnoreMouseEvents(!!v, { forward: true }); });
 ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });
 ipcMain.on('app:quit', () => app.quit());
@@ -844,13 +1199,29 @@ function launchApp() {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowMedia(permission));
 
   // System-audio loopback for getDisplayMedia: hand back a screen source with 'loopback'
-  // audio so the renderer can capture what's playing (Zoom/Meet) using cue's own grant.
+  // audio so the renderer can capture what's playing (Zoom/Meet) using Halyard's own grant.
+  // The app supplies the source itself rather than using the macOS system
+  // picker. Both were measured on this machine:
+  //
+  //   useSystemPicker: false  ->  audio track present, every sample zero
+  //   useSystemPicker: true   ->  no audio track at all ("no loopback track")
+  //
+  // The system picker is therefore not the missing piece it looked like, and
+  // it costs the user a dialog on every capture. The silence has a different
+  // cause — Chromium's CoreAudio Tap default on macOS 14.2+ — and is disabled
+  // by a command-line switch at the top of this file.
   session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
     desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
       if (!sources.length) return callback();
       const request = { video: sources[0] };
-      if (isWindows) request.audio = true;
-      else request.audio = 'loopback';
+      // One branch per platform, because 'loopback' is not a portable value.
+      // Linux used to fall into the macOS branch and receive it: Chromium has
+      // no loopback implementation there, so the request was meaningless and
+      // the user was then told their macOS was too old.
+      if (isWindows) request.audio = true;          // WASAPI loopback
+      else if (isMac) request.audio = 'loopback';   // ScreenCaptureKit
+      // Linux: no audio requested. Asking for something Chromium cannot
+      // provide gains nothing and obscures why the track never appears.
       callback(request);
     }).catch(() => callback());
   }, { useSystemPicker: false });
@@ -877,9 +1248,9 @@ function launchApp() {
 
 // -------- lifecycle --------
 app.whenReady().then(async () => {
-  app.setName('Anker Call Intelligence');
+  // setName now runs at the top of this file, before userData is resolved.
   if (isWindows) {
-    process.title = 'Anker Call Intelligence';
+    process.title = 'Halyard';
   }
 
   if (isMac) {

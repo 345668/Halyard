@@ -1,10 +1,10 @@
-/* cue renderer — UI state, mic capture, IPC, streaming render. */
+/* Halyard renderer — UI state, mic capture, IPC, streaming render. */
 (function () {
   const { icon } = window.ICONS;
-  const cue = window.cue; // exposed by preload
+  const Halyard = window.halyard; // exposed by preload
   const $ = (s) => document.querySelector(s);
-  const isWindows = cue.platform === 'win32';
-  const isMac = cue.platform === 'darwin';
+  const isWindows = halyard.platform === 'win32';
+  const isMac = halyard.platform === 'darwin';
 
   // ---- paint icons -------------------------------------------------------
   $('#logo-btn').innerHTML = icon('logo', { size: 18 });
@@ -149,7 +149,7 @@
   function runMode(mode, text) {
     if (busy) return;
     setBusy(true);
-    cue.ask({ mode, text: text || '' });
+    halyard.ask({ mode, text: text || '' });
   }
 
   document.querySelectorAll('.act').forEach((btn) => {
@@ -547,7 +547,7 @@
   smartBtn.addEventListener('click', async () => {
     settings.smart = !settings.smart;
     smartBtn.classList.toggle('on', settings.smart);
-    await cue.settingsSet({ smart: settings.smart });
+    await halyard.settingsSet({ smart: settings.smart });
   });
 
   // Hide / collapse
@@ -557,7 +557,7 @@
     $('#live-dot').style.display = collapsed ? 'none' : '';
   }
   $('#hide-btn').addEventListener('click', toggleHide);
-  cue.on('hide:toggle', toggleHide);
+  halyard.on('hide:toggle', toggleHide);
 
   // Stop = start/stop listening. Kick off system-audio capture straight from the click so
   // the user-gesture is fresh for getDisplayMedia (loopback capture needs it).
@@ -568,7 +568,7 @@
       // mic will still work and capture will toggle regardless
       try { await startSystemAudio(); } catch (_) { /* handled inside startSystemAudio */ }
     }
-    const active = await cue.captureToggle();
+    const active = await halyard.captureToggle();
     if (turningOn && !active) stopSystemAudio();
   });
 
@@ -581,7 +581,7 @@
       // Save current input to history before clearing (for undo)
       saveToQuestionHistory(input.value);
       
-      await cue.clearTranscript();
+      await halyard.clearTranscript();
       clearMessages();
       // Also clear the floating interim bar
       if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
@@ -599,8 +599,14 @@
 
   // ---- capture: mic (renderer side) — uses AudioWorklet (modern, off-main-thread) ----
   let audioCtx = null, micStream = null, micWorklet = null;
+  let micStarting = null;
   async function startMic() {
-    if (micStream) return;
+    // Re-entrancy has to be refused SYNCHRONOUSLY. Checking micStream alone is
+    // not enough: it is set after an await, so concurrent callers all see null
+    // and each opens its own capture graph. Holding the in-flight promise makes
+    // a second call join the first instead of racing it.
+    if (micStream || micStarting) return micStarting;
+    micStarting = (async () => {
     try {
       micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -615,7 +621,7 @@
       // (e.g. a virtual/placeholder device, or a device that was unplugged
       // between permission grant and capture start). Fail loudly here instead
       // of silently wiring up an AudioWorklet to nothing — that produces the
-      // "cue never hears me, no error shown" symptom with no diagnostic at all.
+      // "Halyard never hears me, no error shown" symptom with no diagnostic at all.
       const [track] = micStream.getAudioTracks();
       if (!track) {
         micStream.getTracks().forEach((t) => t.stop());
@@ -623,23 +629,27 @@
         showStatus('No microphone audio track was available. Check Windows Sound settings for a working default input device, then try again.');
         return;
       }
-      cue.log('mic stream started: track=' + (track.label || '(no label — permission may be stale)') + ' muted=' + track.muted);
+      halyard.log('mic stream started: track=' + (track.label || '(no label — permission may be stale)') + ' muted=' + track.muted);
       audioCtx = new AudioContext({ sampleRate: 16000 });
 
       // Use AudioWorklet for low-latency, off-main-thread processing
       try {
         await audioCtx.audioWorklet.addModule('audio-worklet-processor.js');
         const source = audioCtx.createMediaStreamSource(micStream);
-        micWorklet = new AudioWorkletNode(audioCtx, 'cue-audio-processor');
+        micWorklet = new AudioWorkletNode(audioCtx, 'halyard-audio-processor');
         micWorklet.port.onmessage = (e) => {
-          cue.micPcm(e.data);
+          halyard.micPcm(e.data);
         };
         source.connect(micWorklet);
         // Don't connect to destination — we just capture, don't play
-        cue.log('mic AudioWorklet processor attached');
+        halyard.log('mic AudioWorklet processor attached');
+        // Same stream — never a second getUserMedia. Silero replaces the
+        // energy VAD when it loads, and main ignores its own when utterances
+        // start arriving.
+        window.__sileroVad?.start(micStream);
       } catch (workletErr) {
         // Fallback to ScriptProcessor if AudioWorklet fails (shouldn't happen in Electron 33+)
-        cue.log('AudioWorklet failed, falling back to ScriptProcessor: ' + workletErr.message);
+        halyard.log('AudioWorklet failed, falling back to ScriptProcessor: ' + workletErr.message);
         const micNode = audioCtx.createMediaStreamSource(micStream);
         const micProc = audioCtx.createScriptProcessor(4096, 1, 1);
         const sink = audioCtx.createGain(); sink.gain.value = 0;
@@ -648,14 +658,14 @@
           const f = e.inputBuffer.getChannelData(0);
           const out = new Int16Array(f.length);
           for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
-          cue.micPcm(out.buffer);
+          halyard.micPcm(out.buffer);
         };
         micWorklet = { _legacy: true, proc: micProc, node: micNode, sink };
       }
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
       const name = err && err.name;
-      cue.log('mic error: ' + name + ' — ' + message);
+      halyard.log('mic error: ' + name + ' — ' + message);
       // getUserMedia's DOMException.name is the reliable signal here — the
       // .message text varies by Chromium version and isn't meant for users.
       // Distinguishing "no device" from "denied" from "in use elsewhere"
@@ -664,16 +674,23 @@
         showStatus('No microphone was found. Plug one in, or pick a default input device in your OS sound settings, then try again.');
       } else if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
         showStatus(isWindows
-          ? 'Microphone permission was denied. Settings → Privacy & security → Microphone → allow cue, then try again.'
-          : 'Microphone permission was denied. System Settings → Privacy & Security → Microphone → allow cue, then try again.');
+          ? 'Microphone permission was denied. Settings → Privacy & security → Microphone → allow Halyard, then try again.'
+          : 'Microphone permission was denied. System Settings → Privacy & Security → Microphone → allow Halyard, then try again.');
       } else if (name === 'NotReadableError' || name === 'TrackStartError') {
         showStatus('The microphone could not be started — another application may be using it exclusively. Close other apps using the mic and try again.');
       } else {
         showStatus('Microphone capture could not be started. Check your mic permissions and try again.');
       }
+    } finally {
+      micStarting = null;
     }
+    })();
+    return micStarting;
   }
   function stopMic() {
+    // Clear the in-flight marker too, or a start that raced a stop would keep
+    // the next start from ever running.
+    micStarting = null;
     if (micWorklet) {
       if (micWorklet._legacy) {
         micWorklet.proc.disconnect(); micWorklet.proc.onaudioprocess = null;
@@ -684,10 +701,11 @@
       micWorklet = null;
     }
     if (audioCtx) { audioCtx.close(); audioCtx = null; }
+    window.__sileroVad?.stop('you');
     if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
   }
 
-  // ---- capture: system/meeting audio (getDisplayMedia loopback, in cue's process) ----
+  // ---- capture: system/meeting audio (getDisplayMedia loopback, in Halyard's process) ----
   let sysStream = null, sysCtx = null, sysWorklet = null, sysStarting = false;
   async function startSystemAudio() {
     // Called both from the stop-btn click (fresh user gesture for getDisplayMedia) and from the
@@ -696,7 +714,7 @@
     if (sysStream || sysStarting) return;
     sysStarting = true;
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-      cue.log('system audio unavailable: getDisplayMedia not supported');
+      halyard.log('system audio unavailable: getDisplayMedia not supported');
       showStatus('Meeting audio capture is not available on this device build.');
       return;
     }
@@ -706,29 +724,39 @@
       stream.getVideoTracks().forEach((t) => t.stop()); // we only want the audio
       const tracks = stream.getAudioTracks();
       if (!tracks.length) {
-        cue.log('system audio: no loopback track on this platform');
+        halyard.log('system audio: no loopback track on this platform');
         stream.getTracks().forEach((t) => t.stop());
-        showStatus(cue.platform === 'win32'
-          ? 'No system-audio loopback track detected. Make sure "Share audio" is checked in the screen share dialog, and that your audio device is not in exclusive mode.'
-          : 'No system-audio loopback track detected. Meeting audio needs macOS 14.4+ — your screen and microphone still work.');
+        // Per platform, because the cause and the remedy differ — and a Linux
+        // user was being told to upgrade macOS.
+        showStatus(
+          halyard.platform === 'win32'
+            ? 'No system-audio loopback track detected. Make sure "Share audio" is checked in the screen share dialog, and that your audio device is not in exclusive mode.'
+            : halyard.platform === 'darwin'
+              ? 'No system-audio loopback track detected. Meeting audio needs macOS 14.4+ — your screen and microphone still work.'
+              : 'Meeting audio is not available on Linux: Chromium implements system-audio loopback on macOS and Windows only. Your screen and microphone still work.'
+        );
         return;
       }
       sysStream = stream;
       sysCtx = new AudioContext({ sampleRate: 16000 });
 
+      // Independent of how the PCM is captured below: Silero needs the stream,
+      // not the worklet, so the ScriptProcessor fallback is covered as well.
+      window.__sileroVad?.start(new MediaStream(tracks), 'them');
+
       // Use AudioWorklet for system audio too
       try {
         await sysCtx.audioWorklet.addModule('audio-worklet-processor.js');
         const source = sysCtx.createMediaStreamSource(new MediaStream(tracks));
-        sysWorklet = new AudioWorkletNode(sysCtx, 'cue-audio-processor');
+        sysWorklet = new AudioWorkletNode(sysCtx, 'halyard-audio-processor');
         sysWorklet.port.onmessage = (e) => {
-          cue.systemPcm(e.data);
+          halyard.systemPcm(e.data);
         };
         source.connect(sysWorklet);
-        cue.log('system audio: AudioWorklet capturing loopback');
+        halyard.log('system audio: AudioWorklet capturing loopback');
       } catch (workletErr) {
         // Fallback to ScriptProcessor
-        cue.log('system audio AudioWorklet failed, using ScriptProcessor: ' + workletErr.message);
+        halyard.log('system audio AudioWorklet failed, using ScriptProcessor: ' + workletErr.message);
         const sysNode = sysCtx.createMediaStreamSource(new MediaStream(tracks));
         const sysProc = sysCtx.createScriptProcessor(4096, 1, 1);
         const sink = sysCtx.createGain(); sink.gain.value = 0;
@@ -737,19 +765,20 @@
           const f = e.inputBuffer.getChannelData(0);
           const out = new Int16Array(f.length);
           for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
-          cue.systemPcm(out.buffer);
+          halyard.systemPcm(out.buffer);
         };
         sysWorklet = { _legacy: true, proc: sysProc, node: sysNode, sink };
       }
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
-      cue.log('system audio error: ' + message);
-      showStatus('Meeting audio could not be started. Grant screen/audio access to cue and try again.');
+      halyard.log('system audio error: ' + message);
+      showStatus('Meeting audio could not be started. Grant screen/audio access to Halyard and try again.');
     } finally {
       sysStarting = false;
     }
   }
   function stopSystemAudio() {
+    window.__sileroVad?.stop('them');
     if (sysWorklet) {
       if (sysWorklet._legacy) {
         sysWorklet.proc.disconnect(); sysWorklet.proc.onaudioprocess = null;
@@ -927,7 +956,7 @@
   }
 
   // ---- events from main --------------------------------------------------
-  cue.on('capture:state', ({ active, streaming, mode }) => {
+  halyard.on('capture:state', ({ active, streaming, mode }) => {
     setLiveDotState(active ? 'idle' : 'off');
     $('#stop-btn').classList.toggle('active', active);
     // FIX #4: Add .listening class to composer when capture is active
@@ -954,7 +983,13 @@
       // Don't auto-close sidebar — let user keep it open if they want
     }
     updateSttStatus({ active, streaming });
-    if (active) { startMic(); } else { stopMic(); stopSystemAudio(); }
+    // The duplicate `if (active) { startMic(); } ...` that stood here was the
+    // whole doubled-audio bug: startMic ran twice per activation, and its
+    // `if (micStream) return` guard could not stop it, because micStream is
+    // only assigned after `await getUserMedia` — both calls passed the guard
+    // in the same tick. Two mic streams, two AudioContexts, two worklets,
+    // every PCM frame delivered twice. Measured at 7.81 frames/sec against an
+    // expected 3.91.
     if (active && mode === 'local') {
       sttState = 'local';
       const label = document.getElementById('stt-status');
@@ -1002,7 +1037,7 @@
     }
   }
   
-  cue.on('stt:interim', ({ channel, text }) => {
+  halyard.on('stt:interim', ({ channel, text }) => {
     setLiveDotState('transcribing');
     const el = getOrCreateInterimEl();
     const label = channel === 'them' ? 'Them' : 'You';
@@ -1015,7 +1050,7 @@
       showInterimInInput(text);
     }
   });
-  cue.on('stt:final', ({ channel, text }) => {
+  halyard.on('stt:final', ({ channel, text }) => {
     setLiveDotState('idle');
     // Clear interim when we get a final
     if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
@@ -1023,8 +1058,8 @@
     clearInputInterim(); // FIX #12: Clear interim text from input area
     // sidebar: the final turn is added via the 'transcript' event below
   });
-  cue.on('stt:status', ({ channel, status, provider }) => {
-    cue.log(`[stt] ${provider || channel || 'unknown'} ${status}`);
+  halyard.on('stt:status', ({ channel, status, provider }) => {
+    halyard.log(`[stt] ${provider || channel || 'unknown'} ${status}`);
     if (provider === 'local') {
       const label = document.getElementById('stt-status');
       const localLabels = {
@@ -1053,10 +1088,10 @@
       if (label) { label.textContent = sttState; label.className = 'stt-status stt-streaming'; }
     }
   });
-  cue.on('vad:state', ({ channel, speaking }) => {
+  halyard.on('vad:state', ({ channel, speaking }) => {
     setLiveDotState(speaking ? 'speaking' : 'idle');
   });
-  cue.on('llm:start', ({ userBubble, small, category }) => {
+  halyard.on('llm:start', ({ userBubble, small, category }) => {
     responseCount++;
     if (responseCount > MAX_RESPONSES) {
       const oldest = messages.querySelector('.response-group');
@@ -1095,13 +1130,13 @@
     });
     setBusy(true);
   });
-  cue.on('llm:token', ({ text }) => appendToken(text));
-  cue.on('llm:done', () => { finalizeAi(); setBusy(false); });
-  cue.on('llm:error', ({ message }) => {
+  halyard.on('llm:token', ({ text }) => appendToken(text));
+  halyard.on('llm:done', () => { finalizeAi(); setBusy(false); });
+  halyard.on('llm:error', ({ message }) => {
     if (!aiEl) startAi(true);
     aiEl.dataset.raw = message; finalizeAi(); setBusy(false);
   });
-  cue.on('transcript', ({ channel, text }) => {
+  halyard.on('transcript', ({ channel, text }) => {
     if (!text || text.trim().length < 2 || /^[?!.,;:\-…]+$/.test(text.trim())) return;
     appendTranscriptHistoryTurn(channel, text, false);
     // Auto-fill the input box with Them (interviewer) speech
@@ -1115,10 +1150,10 @@
   });
   let statusTimer = null;
   function showStatus(message) {
-    let el = document.getElementById('cue-status');
+    let el = document.getElementById('halyard-status');
     if (!el) {
       el = document.createElement('div');
-      el.id = 'cue-status';
+      el.id = 'halyard-status';
       // Insert into panel-main before the action row
       const panelMain = document.getElementById('panel-main');
       const actionRow = document.getElementById('action-row');
@@ -1135,8 +1170,8 @@
     clearTimeout(statusTimer);
     statusTimer = setTimeout(() => el.classList.remove('show'), 11000);
   }
-  cue.on('status', ({ message }) => {
-    cue.log('[status] ' + message);
+  halyard.on('status', ({ message }) => {
+    halyard.log('[status] ' + message);
     showStatus(message);
     if (sttState !== 'disconnected') {
       const lower = message.toLowerCase();
@@ -1201,14 +1236,14 @@
     banner.innerHTML =
       '<div class="mic-perm-text">' +
         '<strong>🎙️ Microphone access required</strong><br>' +
-        'cue needs microphone permission to hear you during calls. Grant access in System Settings, then restart cue.' +
+        'Halyard needs microphone permission to hear you during calls. Grant access in System Settings, then restart Halyard.' +
       '</div>' +
       '<div class="mic-perm-actions"></div>';
     const actions = banner.querySelector('.mic-perm-actions');
-    if (cue.platform === 'darwin') {
+    if (halyard.platform === 'darwin') {
       const openBtn = document.createElement('button');
       openBtn.textContent = 'Open Microphone Settings';
-      openBtn.addEventListener('click', () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'));
+      openBtn.addEventListener('click', () => halyard.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'));
       actions.appendChild(openBtn);
     }
     const dismissBtn = document.createElement('button');
@@ -1314,13 +1349,13 @@
     $('#questions-to-ask').value = settings.questionsToAsk || '';
   }
 
-  // Whoever cue has been told it may answer questions for. Empty is the normal
+  // Whoever Halyard has been told it may answer questions for. Empty is the normal
   // state — nothing appears here until something has asked and been allowed.
   async function fillAppLinkCallers() {
     const host = $('#applink-callers');
-    if (!host || !cue.appLinkState) return;
+    if (!host || !halyard.appLinkState) return;
     let state;
-    try { state = await cue.appLinkState(); } catch (_) { return; }
+    try { state = await halyard.appLinkState(); } catch (_) { return; }
     const callers = Object.entries((state && state.callers) || {});
     if (!callers.length) {
       host.innerHTML = '<div class="s-caller-empty">Nothing has asked yet.</div>';
@@ -1342,7 +1377,7 @@
       button.type = 'button';
       button.textContent = 'Forget';
       button.addEventListener('click', async () => {
-        await cue.appLinkRevoke(id);
+        await halyard.appLinkRevoke(id);
         fillAppLinkCallers();
       });
       row.append(label, button);
@@ -1352,7 +1387,7 @@
 
   const uploadResumeBtn = document.getElementById('upload-resume-btn');
   if (uploadResumeBtn) uploadResumeBtn.addEventListener('click', async () => {
-    const res = await cue.pickProfileDocument();
+    const res = await halyard.pickProfileDocument();
     if (!res || res.canceled) return;
     if (res.error) { showStatus('Resume import failed: ' + res.error); return; }
     $('#resume-text').value = res.text || '';
@@ -1360,7 +1395,7 @@
   });
   const uploadJdBtn = document.getElementById('upload-jd-btn');
   if (uploadJdBtn) uploadJdBtn.addEventListener('click', async () => {
-    const res = await cue.pickProfileDocument();
+    const res = await halyard.pickProfileDocument();
     if (!res || res.canceled) return;
     if (res.error) { showStatus('Job description import failed: ' + res.error); return; }
     $('#job-description').value = res.text || '';
@@ -1451,7 +1486,7 @@
     const status = $('#whisper-status');
     try {
       const previousSelection = $('#whisper-model').value || settings.localWhisper?.modelId || 'base.en';
-      whisperOverview = await cue.whisperModels();
+      whisperOverview = await halyard.whisperModels();
       const runtimeBadge = $('#whisper-runtime-status');
       runtimeBadge.classList.toggle('ready', whisperOverview.runtime.available);
       runtimeBadge.classList.toggle('error', !whisperOverview.runtime.available);
@@ -1494,7 +1529,7 @@
     renderWhisperModelState();
     $('#whisper-status').textContent = `Downloading ${model.id}. You can cancel and resume later.`;
     try {
-      await cue.whisperModelDownload(model.id);
+      await halyard.whisperModelDownload(model.id);
       $('#whisper-status').textContent = `${model.id} downloaded and verified.`;
     } catch (error) {
       $('#whisper-status').textContent = error.message.includes('cancelled')
@@ -1507,7 +1542,7 @@
 
   $('#whisper-cancel').addEventListener('click', async () => {
     const model = getSelectedWhisperModel();
-    if (model) await cue.whisperModelCancel(model.id);
+    if (model) await halyard.whisperModelCancel(model.id);
   });
 
   $('#whisper-import').addEventListener('click', async () => {
@@ -1515,7 +1550,7 @@
     if (!model) return;
     $('#whisper-status').textContent = `Verifying imported ${model.id}…`;
     try {
-      const result = await cue.whisperModelImport(model.id);
+      const result = await halyard.whisperModelImport(model.id);
       $('#whisper-status').textContent = result.cancelled ? 'Import cancelled.' : `${model.id} imported and verified.`;
     } catch (error) {
       $('#whisper-status').textContent = `Import failed: ${error.message}`;
@@ -1528,7 +1563,7 @@
     const model = getSelectedWhisperModel();
     if (!model || !window.confirm(`Delete the ${model.id} model (${formatBytes(model.bytes)}) from this computer?`)) return;
     try {
-      await cue.whisperModelDelete(model.id);
+      await halyard.whisperModelDelete(model.id);
       $('#whisper-status').textContent = `${model.id} deleted.`;
     } catch (error) {
       $('#whisper-status').textContent = `Delete failed: ${error.message}`;
@@ -1537,7 +1572,7 @@
     }
   });
 
-  cue.on('whisper:download-progress', (progress) => {
+  halyard.on('whisper:download-progress', (progress) => {
     if (!whisperOverview) return;
     const model = whisperOverview.models.find((candidate) => candidate.id === progress.modelId);
     if (!model) return;
@@ -1550,7 +1585,7 @@
       $('#whisper-model-detail').textContent = `${formatBytes(progress.receivedBytes)} of ${formatBytes(progress.totalBytes)}`;
     }
   });
-  cue.on('whisper:models-changed', () => refreshWhisperModels());
+  halyard.on('whisper:models-changed', () => refreshWhisperModels());
 
   async function saveSettings() {
     // Keys
@@ -1588,7 +1623,7 @@
     settings.salaryTarget = $('#salary-target').value.trim();
     settings.questionsToAsk = $('#questions-to-ask').value.trim();
     try {
-      settings = await cue.settingsSet(settings);
+      settings = await halyard.settingsSet(settings);
       $('#s-status').textContent = statusText();
       updatePrepStatus();
       updateSmartTooltip();
@@ -1619,7 +1654,7 @@
 
   // ---- click-through: only the UI blocks the mouse; empty gaps pass to your screen ----
   let ignoring = null;
-  function setIgnore(v) { if (v !== ignoring) { ignoring = v; cue.setIgnoreMouse(v); } }
+  function setIgnore(v) { if (v !== ignoring) { ignoring = v; halyard.setIgnoreMouse(v); } }
   document.addEventListener('mousemove', (e) => {
     const el = document.elementFromPoint(e.clientX, e.clientY);
     const overUI = !!(el && el.closest && el.closest('#toolbar, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim'));
@@ -1628,7 +1663,7 @@
   setIgnore(true); // start fully click-through; hovering the panel re-enables it
 
   // ---- assistant access request ------------------------------------------
-  // Shown here rather than as a native dialog because cue hides its dock icon:
+  // Shown here rather than as a native dialog because Halyard hides its dock icon:
   // an OS panel from an accessory app never comes forward and cannot be
   // clicked. Note the scrim is registered in the click-through selector above
   // and in styles.css — without both, this window stays transparent to the
@@ -1638,12 +1673,12 @@
 
   function answerConsent(allowed) {
     if (!pendingConsentId) return;
-    cue.appLinkConsentRespond(pendingConsentId, allowed);
+    halyard.appLinkConsentRespond(pendingConsentId, allowed);
     pendingConsentId = null;
     consentScrim.classList.add('hidden');
   }
 
-  cue.on('applink:consent-request', (request) => {
+  halyard.on('applink:consent-request', (request) => {
     pendingConsentId = request.id;
     $('#cs-title').textContent = request.message;
     $('#cs-body').textContent = request.detail;
@@ -1667,16 +1702,16 @@
   // ---- onboarding / first-run tutorial -----------------------------------
   const obScrim = $('#onboard-scrim');
   const permissionHelp = isWindows
-    ? 'cue needs permission to see and hear. Open Windows Privacy & security settings, allow <strong>Microphone</strong> and <strong>Screen recording</strong> for cue, then come back here.'
-    : 'cue needs two macOS permissions. Click each button, turn <strong>cue</strong> ON in the window that opens, then come back here.';
+    ? 'Halyard needs permission to see and hear. Open Windows Privacy & security settings, allow <strong>Microphone</strong> and <strong>Screen recording</strong> for Halyard, then come back here.'
+    : 'Halyard needs two macOS permissions. Click each button, turn <strong>Halyard</strong> ON in the window that opens, then come back here.';
   const permissionButtons = isWindows
     ? [
-        { label: 'Open Microphone settings', action: () => cue.openPane('ms-settings:privacy-microphone') },
-        { label: 'Open Screen recording settings', action: () => cue.openPane('ms-settings:privacy-screenrecorder') }
+        { label: 'Open Microphone settings', action: () => halyard.openPane('ms-settings:privacy-microphone') },
+        { label: 'Open Screen recording settings', action: () => halyard.openPane('ms-settings:privacy-screenrecorder') }
       ]
     : [
-        { label: 'Open Microphone settings', action: () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone') },
-        { label: 'Open Screen Recording settings', action: () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture') }
+        { label: 'Open Microphone settings', action: () => halyard.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone') },
+        { label: 'Open Screen Recording settings', action: () => halyard.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture') }
       ];
   const assistShortcut = isWindows ? '<span class="kbd">Ctrl</span> <span class="kbd">↵</span>' : '<span class="kbd">⌘</span> <span class="kbd">↵</span>';
   const solveShortcut = isWindows ? '<span class="kbd">Ctrl</span> <span class="kbd">H</span>' : '<span class="kbd">⌘</span> <span class="kbd">H</span>';
@@ -1684,19 +1719,19 @@
   const OB_STEPS = [
     {
       icon: '👋',
-      title: 'Welcome to cue',
-      body: 'cue is a private AI copilot that floats over your screen. It can <strong>see your screen</strong>, <strong>hear your meetings</strong>, and help you answer questions or solve coding problems — while staying hidden from most screen shares.<br><br>This quick guide gets you running in about a minute.'
+      title: 'Welcome to Halyard',
+      body: 'Halyard is a private AI copilot that floats over your screen. It can <strong>see your screen</strong>, <strong>hear your meetings</strong>, and help you answer questions or solve coding problems — while staying hidden from most screen shares.<br><br>This quick guide gets you running in about a minute.'
     },
     {
       icon: '🔐',
-      title: 'Allow cue to see & hear',
+      title: 'Allow Halyard to see & hear',
       body: permissionHelp + '<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — to see your screen and hear meeting audio</li></ul>',
       buttons: permissionButtons
     },
     {
       icon: '🔑',
       title: 'Connect an AI provider',
-      body: 'cue uses <strong>your own</strong> API key. Pick a provider to jump straight to Settings with its key field ready.<br><br><strong>Tip:</strong> for the <em>best</em> real-time listening, also add a <span class="hl">Deepgram</span> key (lowest-latency streaming). An OpenAI or Gemini key covers transcription too.',
+      body: 'Halyard uses <strong>your own</strong> API key. Pick a provider to jump straight to Settings with its key field ready.<br><br><strong>Tip:</strong> for the <em>best</em> real-time listening, also add a <span class="hl">Deepgram</span> key (lowest-latency streaming). An OpenAI or Gemini key covers transcription too.',
       render: (bodyEl) => {
         // Interactive provider picker. Each card selects that provider and opens
         // Settings focused on its key field, so onboarding leads straight into
@@ -1732,12 +1767,12 @@
     {
       icon: '🫥',
       title: 'Stay hidden in Zoom',
-      body: 'cue is hidden from most screen shares automatically (Google Meet, Teams, QuickTime — nothing to do). <strong>Zoom needs one setting:</strong><br><br>Zoom → <span class="hl">Settings</span> → <span class="hl">Share Screen</span> → <span class="hl">Advanced</span> → <strong>Screen capture mode</strong> → choose <strong>“Advanced capture with window filtering.”</strong><br><br>Avoid “<strong>without</strong> window filtering” — that mode reveals cue.'
+      body: 'Halyard is hidden from most screen shares automatically (Google Meet, Teams, QuickTime — nothing to do). <strong>Zoom needs one setting:</strong><br><br>Zoom → <span class="hl">Settings</span> → <span class="hl">Share Screen</span> → <span class="hl">Advanced</span> → <strong>Screen capture mode</strong> → choose <strong>“Advanced capture with window filtering.”</strong><br><br>Avoid “<strong>without</strong> window filtering” — that mode reveals Halyard.'
     },
     {
       icon: '✨',
       title: 'You’re all set',
-      body: 'How to use cue:<ul><li>' + assistShortcut + ' — <strong>Assist</strong> with whatever\'s on screen or being said</li><li>' + solveShortcut + ' — solve a coding problem on screen</li><li>Click <strong>▢</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>cue logo</strong>. Quit with ' + quitShortcut + '.'
+      body: 'How to use Halyard:<ul><li>' + assistShortcut + ' — <strong>Assist</strong> with whatever\'s on screen or being said</li><li>' + solveShortcut + ' — solve a coding problem on screen</li><li>Click <strong>▢</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>Halyard logo</strong>. Quit with ' + quitShortcut + '.'
     }
   ];
   let obIndex = 0;
@@ -1758,7 +1793,7 @@
   function showOnboard() { obIndex = 0; renderOnboard(); obScrim.classList.remove('hidden'); setIgnore(false); }
   async function finishOnboard() {
     obScrim.classList.add('hidden');
-    if (settings && !settings.onboarded) { settings.onboarded = true; await cue.settingsSet({ onboarded: true }); }
+    if (settings && !settings.onboarded) { settings.onboarded = true; await halyard.settingsSet({ onboarded: true }); }
   }
   $('#ob-next').addEventListener('click', () => { if (obIndex === OB_STEPS.length - 1) finishOnboard(); else { obIndex++; renderOnboard(); } });
   $('#ob-back').addEventListener('click', () => { if (obIndex > 0) { obIndex--; renderOnboard(); } });
@@ -1767,8 +1802,8 @@
 
   // ---- boot --------------------------------------------------------------
   (async function boot() {
-    settings = await cue.settingsGet();
-    const platformInfo = await cue.platformInfo();
+    settings = await halyard.settingsGet();
+    const platformInfo = await halyard.platformInfo();
 
     // R4: shortcut hints
     const sayHintEl = document.getElementById('say-shortcut-hint');
@@ -1788,7 +1823,7 @@
       // Windows 10: update the onboarding screen recording button to be more helpful
       const ob = OB_STEPS[1];
       ob.buttons = ob.buttons.filter((b) => !b.label.toLowerCase().includes('screen'));
-      ob.body = 'cue needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow cue.<br><br><strong>Screen capture works automatically on Windows 10</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — works automatically on Windows 10</li></ul>';
+      ob.body = 'Halyard needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow Halyard.<br><br><strong>Screen capture works automatically on Windows 10</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — works automatically on Windows 10</li></ul>';
     }
 
     smartBtn.classList.toggle('on', !!settings.smart);
@@ -1802,7 +1837,7 @@
       placeholder.innerHTML = 'Ask about your screen or conversation, or <span class="keycap">Ctrl</span><span class="keycap">⏎</span> for Assist';
     }
 
-    const st = await cue.captureState();
+    const st = await halyard.captureState();
     $('#live-dot').classList.toggle('off', !st.active);
     $('#stop-btn').classList.toggle('active', st.active);
     if (!settings.onboarded) showOnboard();

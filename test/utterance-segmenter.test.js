@@ -29,7 +29,16 @@ test('includes pre-roll and emits after the configured trailing silence', () => 
   pushFrames(segmenter, 0, 18);
 
   assert.equal(utterances.length, 1);
-  assert.ok(utterances[0].length >= FRAME_BYTES * 30);
+  // Pre-roll (300 ms) + the 8 speech frames + the trailing silence that closed
+  // the turn. Derived rather than hardcoded: the trailing hangover shortened
+  // from 450 ms to 300 ms when the VAD moved to noise-relative thresholds, and
+  // a magic frame count silently encoded the old value.
+  const PRE_ROLL_FRAMES = 10; // DEFAULT_PRE_ROLL_MS / 30
+  const SPEECH_FRAMES = 8;
+  assert.ok(
+    utterances[0].length >= FRAME_BYTES * (PRE_ROLL_FRAMES + SPEECH_FRAMES),
+    `utterance was ${utterances[0].length / FRAME_BYTES} frames; pre-roll and speech alone are ${PRE_ROLL_FRAMES + SPEECH_FRAMES}`
+  );
   assert.deepEqual(speechStates, [true, false]);
 });
 

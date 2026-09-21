@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const platform = process.platform;
 
-contextBridge.exposeInMainWorld('cue', {
+contextBridge.exposeInMainWorld('halyard', {
   platform,
   ankerStatus: () => ipcRenderer.invoke('anker:status'),
   ankerConnect: token => ipcRenderer.invoke('anker:connect', token),
@@ -22,12 +22,21 @@ contextBridge.exposeInMainWorld('cue', {
   platformInfo: () => ipcRenderer.invoke('platform:info'),
   ask: (payload) => ipcRenderer.send('ask', payload),
   captureToggle: () => ipcRenderer.invoke('capture:toggle').catch((err) => {
-    console.error('[cue] captureToggle error', err);
+    console.error('[halyard] captureToggle error', err);
     return false;
   }),
   captureState: () => ipcRenderer.invoke('capture:state'),
   micPcm: (arrayBuffer) => ipcRenderer.send('mic:pcm', arrayBuffer),
   systemPcm: (arrayBuffer) => ipcRenderer.send('system:pcm', arrayBuffer),
+  // Silero decides utterance boundaries in the renderer; main receives whole
+  // utterances rather than a stream it has to segment itself.
+  vadUtterance: (payload) => ipcRenderer.send('vad:utterance', payload),
+  vadSpeech: (payload) => ipcRenderer.send('vad:speech', payload),
+  // Which channels the model owns. Main uses these to stand the energy VAD
+  // down per channel, rather than inferring it from the first utterance — a
+  // signal that never arrives when speech does not pause.
+  vadAttached: (payload) => ipcRenderer.send('vad:attached', payload),
+  vadDetached: (payload) => ipcRenderer.send('vad:detached', payload),
   setIgnoreMouse: (v) => ipcRenderer.send('mouse:ignore', v),
   clearTranscript: () => ipcRenderer.invoke('transcript:clear'),
   openPane: (url) => ipcRenderer.send('open-pane', url),
