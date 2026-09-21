@@ -35,3 +35,24 @@ test('macOS turns off the CoreAudio Tap that returns silent loopback audio', () 
   assert.match(main, /appendSwitch\(\s*'disable-features',\s*'MacCatapLoopbackAudioForScreenShare'\s*\)/,
     'without this, macOS system audio is a live track of pure silence');
 });
+
+test('each platform gets the audio request it can actually serve', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+  // Windows takes WASAPI loopback via audio:true and never touches the
+  // CoreAudio Tap, so the macOS fix does not reach it either way.
+  assert.match(main, /if \(isWindows\) request\.audio = true;/);
+  // 'loopback' is a macOS value. Linux fell into this branch and received it,
+  // which Chromium cannot serve, and was then told to upgrade macOS.
+  assert.match(main, /else if \(isMac\) request\.audio = 'loopback';/);
+  assert.ok(!/else request\.audio = 'loopback';/.test(main),
+    'Linux must not be handed a macOS-only audio value');
+});
+
+test('the no-loopback message names the right platform', () => {
+  const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+  assert.match(renderer, /Share audio/, 'Windows needs the share-audio hint');
+  assert.match(renderer, /macOS 14\.4\+/, 'macOS needs the version hint');
+  assert.match(renderer, /not available on Linux/, 'Linux needs its own message, not the macOS one');
+});

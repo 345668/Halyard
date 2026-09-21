@@ -726,9 +726,15 @@
       if (!tracks.length) {
         halyard.log('system audio: no loopback track on this platform');
         stream.getTracks().forEach((t) => t.stop());
-        showStatus(halyard.platform === 'win32'
-          ? 'No system-audio loopback track detected. Make sure "Share audio" is checked in the screen share dialog, and that your audio device is not in exclusive mode.'
-          : 'No system-audio loopback track detected. Meeting audio needs macOS 14.4+ — your screen and microphone still work.');
+        // Per platform, because the cause and the remedy differ — and a Linux
+        // user was being told to upgrade macOS.
+        showStatus(
+          halyard.platform === 'win32'
+            ? 'No system-audio loopback track detected. Make sure "Share audio" is checked in the screen share dialog, and that your audio device is not in exclusive mode.'
+            : halyard.platform === 'darwin'
+              ? 'No system-audio loopback track detected. Meeting audio needs macOS 14.4+ — your screen and microphone still work.'
+              : 'Meeting audio is not available on Linux: Chromium implements system-audio loopback on macOS and Windows only. Your screen and microphone still work.'
+        );
         return;
       }
       sysStream = stream;

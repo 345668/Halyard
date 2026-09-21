@@ -22,6 +22,7 @@ const { parseDocumentFile } = require('./src/resume');
 const { createLLM } = require('./src/llm');
 const { MODES } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
+const { createEchoFilter } = require('./src/echo-filter');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
 const { buildInterviewContext, detectCategory } = require('./src/interview-context');
@@ -101,6 +102,11 @@ const FLUSH_MS = 900;
 const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
 const MIN_BYTES = Math.floor(16000 * 2 * 0.12); // ~0.12s
 const RMS_GATE = 180;
+// Speaker bleed onto the microphone channel. On by default because the record
+// being wrong is worse than it being untidy; HALYARD_ECHO_FILTER=0 turns it off
+// for anyone who would rather keep every word and judge for themselves.
+const echoFilter = createEchoFilter();
+const echoEnabled = process.env.HALYARD_ECHO_FILTER !== '0';
 let flushTimer = null;
 let whisperModelManager = null;
 let localWhisperTranscriber = null;
@@ -184,6 +190,17 @@ function publishTranscript(channel, text) {
   // transcript.
   if (looksLikeHallucination(text)) return;
   const turn = { channel, text: text.trim(), ts: Date.now() };
+  // Without headphones the microphone hears the speakers, and the other
+  // party's words arrive on the user's channel. Harmless noise for a copilot,
+  // corruption for a record: it says someone said something they did not.
+  if (channel === 'them') {
+    echoFilter.noteRemote(turn.text, turn.ts);
+  } else if (echoEnabled && echoFilter.isEcho(turn.text, turn.ts)) {
+    // Logged, counted and surfaced in the capture report — never silent. A
+    // filter that is eating real speech has to be visible.
+    console.log(`[halyard] suppressed an echo of the other party on "you": ${turn.text.slice(0, 80)}`);
+    return;
+  }
   pushTranscript(turn);
   send('transcript', turn);
   send('stt:final', { channel, text: turn.text });
@@ -613,6 +630,7 @@ async function setCapturing(active) {
   // local because an earlier call had a bad minute.
   localFallbackEngaged = false;
   sileroChannels.clear();
+  echoFilter.reset();
   briefFolder.reset();
   stopFlushLoop();
   stopStreamingSTT();
@@ -737,6 +755,11 @@ ipcMain.handle('capture:toggle', () => {
 ipcMain.handle('capture:state', () => ({
   active: state.capturing,
   audio: audioMeterReport(),
+  // Turns dropped as speaker bleed. Reported rather than merely logged: a
+  // filter that removes speech has to be answerable for how much, and a count
+  // climbing on a call where the user is wearing headphones is the signal that
+  // it is taking real turns.
+  echo: { enabled: echoEnabled, ...echoFilter.report },
   // The brief is otherwise invisible from outside the main process, which made
   // it impossible to see whether a fold had ever produced anything. The UI will
   // want this too — a user should be able to see what the assistant still
@@ -1191,8 +1214,14 @@ function launchApp() {
     desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
       if (!sources.length) return callback();
       const request = { video: sources[0] };
-      if (isWindows) request.audio = true;
-      else request.audio = 'loopback';
+      // One branch per platform, because 'loopback' is not a portable value.
+      // Linux used to fall into the macOS branch and receive it: Chromium has
+      // no loopback implementation there, so the request was meaningless and
+      // the user was then told their macOS was too old.
+      if (isWindows) request.audio = true;          // WASAPI loopback
+      else if (isMac) request.audio = 'loopback';   // ScreenCaptureKit
+      // Linux: no audio requested. Asking for something Chromium cannot
+      // provide gains nothing and obscures why the track never appears.
       callback(request);
     }).catch(() => callback());
   }, { useSystemPicker: false });
