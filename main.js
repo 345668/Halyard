@@ -55,6 +55,7 @@ const { resolveAction, configureSkillRoots, reloadSkills } = require('./src/skil
 const { rms16 } = require('./src/wav');
 const { createEchoFilter } = require('./src/echo-filter');
 const { createRepeatFilter } = require('./src/repeat-filter');
+const { createStreamWatch } = require('./src/stream-watch');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
 const rollingSummary = require('./src/rolling-summary');
@@ -739,6 +740,7 @@ async function setCapturing(active) {
   flushHeldLocal();
   state.capturing = false;
   state.paused = false;
+  resetThemStream();
   stopMeterLog(); // logs the final per-channel summary
   // The one-shot fallback is per call, not per process: the next conversation
   // starts on the user's chosen provider again, rather than silently inheriting
@@ -861,6 +863,8 @@ async function runFeature(mode, userText, opts = {}) {
     // Only a skill adds personal context. Plain call intelligence sends none of
     // the stored résumé, job description or stories.
     let contextBlock = action.context || '';
+    // The Prep tab's pasted context for this mode, ahead of the skill context.
+    if (action.modeContext) contextBlock = action.modeContext + (contextBlock ? '\n\n' + contextBlock : '');
     // The brief carries the part of the call that no longer fits in the live
     // window. Labelled as summarised so the model does not quote it as speech.
     const briefBlock = briefFolder.block();
@@ -868,7 +872,9 @@ async function runFeature(mode, userText, opts = {}) {
     // "What day is it?" was answered with "I don't have access to real-time
     // data". The model cannot know the date; the machine can.
     if (mode !== 'leetcode') contextBlock = currentTimeLine() + (contextBlock ? '\n\n' + contextBlock : '');
-    const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
+    // The mode's own instructions (Prep tab) join the user's global AI rules.
+    const rules = [settingsForPrompt.aiRules || '', action.instructions || ''].filter((r) => r.trim()).join('\n');
+    const system = def.buildSystem ? def.buildSystem(contextBlock, rules) : (def.system || '');
     const built = def.build({ transcript, userText: userText || '', previous: recentSuggestions.map((x) => x.text) });
 
     // Watchdog: a provider that stalls mid-stream would otherwise hang the await forever,
@@ -1120,19 +1126,29 @@ function meterAudio(channel, arrayBuffer) {
 // carries nothing but digital zeros. Measured 2026-09-23: 300 s, 1,173 frames,
 // peak RMS 0 — the other side never reached Halyard, and nothing said so. The
 // user is told once per stream, after ~20 s with not one audible frame.
-const SILENT_WARN_FRAMES = 80; // ≈20 s at 3.9 frames/s
-const themStream = { frames: 0, audible: 0, warned: false };
-function resetThemStream() { themStream.frames = 0; themStream.audible = 0; themStream.warned = false; }
+//
+// Two more shapes, measured the same week: a stream with audio in 3 of its
+// first 304 frames (not "all zero", so the first check never fired), and a
+// stream that simply stopped delivering frames after ~90 s without ending.
+// So: warn when under 5% of the first ~20 s is audible, and warn when no
+// frame has arrived for 10 s while capturing.
+// The logic lives in src/stream-watch.js (unit-tested); main only wires it.
+const themWatch = createStreamWatch({
+  silentRms: SILENT_RMS,
+  onWarn: (kind, seconds, detail) => {
+    if (!state.capturing || state.paused) return;
+    console.log(`[halyard] meeting audio ${kind}: ${detail}`);
+    send('sysaudio:silent', { seconds, kind });
+  },
+});
+let themStallTimer = null;
+function resetThemStream() {
+  themWatch.reset();
+  clearInterval(themStallTimer); themStallTimer = null;
+}
 function watchThemSilence(level) {
-  themStream.frames += 1;
-  if (level !== null && level >= SILENT_RMS) themStream.audible += 1;
-  if (themStream.warned || !state.capturing) return;
-  if (themStream.frames >= SILENT_WARN_FRAMES && themStream.audible === 0) {
-    themStream.warned = true;
-    const seconds = Math.round(themStream.frames / 3.91);
-    console.log(`[halyard] meeting audio is connected but silent: ${themStream.frames} frames (~${seconds}s), peak RMS 0`);
-    send('sysaudio:silent', { seconds });
-  }
+  themWatch.feed(level);
+  if (!themStallTimer) themStallTimer = setInterval(() => { if (state.capturing && !state.paused) themWatch.check(); }, 2000);
 }
 /**
  * A segment Silero released, counted apart from capture frames.

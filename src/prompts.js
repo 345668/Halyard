@@ -243,6 +243,34 @@ const CALL_MODES = {
     }
   },
 
+  // ── Prep: a brief before the call, from what the user pasted ──────────────
+  // Not spoken: this is read before the call starts, so it is structured notes,
+  // not the spoken-only contract.
+  prep: {
+    needsScreen: false,
+    userBubble: 'Prep brief',
+    small: true,
+    buildSystem(contextBlock, aiRules) {
+      return applyRules(buildSystem(
+        'You are Halyard, preparing the user for a call that is about to start. ' + BASE_RULES +
+        'Work only from the pre-call context and background above; never invent facts, numbers or names. ' +
+        'Write a brief the user can skim in one minute, as short bullets under bold headers, leaving out any header with nothing under it:\n' +
+        '**Who and what** — who the other side is and what this call is for\n' +
+        '**My goals** — what a good outcome is\n' +
+        '**Facts to have ready** — numbers, names and dates, verbatim from the context\n' +
+        '**Likely questions** — each with a one-line answer I could give\n' +
+        '**Questions to ask**\n' +
+        '**Watch-outs** — risks, sensitivities, things not to say\n' +
+        'If there is no pre-call context, say in one line what to paste in the Prep tab to get a useful brief.',
+        contextBlock
+      ), aiRules, 'prep');
+    },
+    build(ctx) {
+      const t = formatTranscript((ctx && ctx.transcript) || [], 10);
+      return (t ? 'The call has already started; conversation so far:\n' + t + '\n\n' : '') + 'Prepare me for this call.';
+    }
+  },
+
   // Coding problems are the same task whatever the call is about.
   get leetcode() { return INTERVIEW_MODES.leetcode; }
 };

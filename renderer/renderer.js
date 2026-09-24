@@ -672,7 +672,22 @@
 
   // Stop = start/stop listening. Kick off system-audio capture straight from the click so
   // the user-gesture is fresh for getDisplayMedia (loopback capture needs it).
+  // One toggle at a time: starting takes a moment (screen/audio share, the
+  // audio graph), and a second click in that window used to toggle again —
+  // measured 2026-09-24 as two starts four seconds apart.
+  let captureBusy = false;
   $('#stop-btn').addEventListener('click', async () => {
+    if (captureBusy) return;
+    captureBusy = true;
+    $('#stop-btn').classList.add('busy');
+    $('#stop-btn').setAttribute('aria-busy', 'true');
+    try { await toggleCapture(); } finally {
+      captureBusy = false;
+      $('#stop-btn').classList.remove('busy');
+      $('#stop-btn').removeAttribute('aria-busy');
+    }
+  });
+  async function toggleCapture() {
     const turningOn = !$('#stop-btn').classList.contains('active');
     if (turningOn) {
       // startSystemAudio may fail (user cancels, no permission) — that's OK,
@@ -681,7 +696,7 @@
     }
     const active = await halyard.captureToggle();
     if (turningOn && !active) stopSystemAudio();
-  });
+  }
 
   // Transcript toggle removed — sidebar now auto-opens with listening
 
@@ -922,6 +937,9 @@
     // macOS stopped a stream "by the system", every later stream was pure
     // zeros — macOS still listed the permission as granted. Re-granting it is
     // the fix, and only the user can do that.
+    stalled: (seconds) => '<strong>Meeting audio stopped arriving</strong><br>' +
+      `Nothing has come in from the other side for ${seconds || 10} seconds, although the share is still open. ` +
+      'Press Reconnect to start a fresh stream. If it keeps happening, turn Halyard off and on in <strong>Screen &amp; System Audio Recording</strong>.',
     silent: (seconds) => '<strong>Meeting audio is silent</strong><br>' +
       `The other side's audio is connected but has carried nothing but silence for ${seconds || 20} seconds, so their questions can't be heard or answered. ` +
       'macOS has most likely stopped letting Halyard record system audio. In <strong>Screen &amp; System Audio Recording</strong>, turn Halyard off and on again ' +
@@ -950,7 +968,7 @@
       panelMain.insertBefore(banner, document.getElementById('action-row'));
     }
     banner.querySelector('.mic-perm-text').innerHTML = (SYS_AUDIO_MESSAGES[kind] || SYS_AUDIO_MESSAGES.stopped)(detail);
-    banner.querySelector('.open-settings').style.display = kind === 'silent' && halyard.platform === 'darwin' ? '' : 'none';
+    banner.querySelector('.open-settings').style.display = (kind === 'silent' || kind === 'stalled') && halyard.platform === 'darwin' ? '' : 'none';
     banner.classList.add('show');
   }
   function hideSystemAudioBanner() {
@@ -1016,15 +1034,18 @@
   // and pushed it sideways. It is now a tab in the panel; the action row and
   // composer stay put under both views.
   let panelTab = 'chat';
+  const PANEL_TABS = ['chat', 'transcript', 'prep'];
   function selectTab(tab) {
-    panelTab = tab === 'transcript' ? 'transcript' : 'chat';
+    panelTab = PANEL_TABS.includes(tab) ? tab : 'chat';
     const onTranscript = panelTab === 'transcript';
-    $('#messages').classList.toggle('hidden', onTranscript);
+    $('#messages').classList.toggle('hidden', panelTab !== 'chat');
     $('#transcript-pane').classList.toggle('hidden', !onTranscript);
-    for (const [id, on] of [['#tab-chat', !onTranscript], ['#tab-transcript', onTranscript]]) {
-      $(id).classList.toggle('on', on);
-      $(id).setAttribute('aria-selected', String(on));
+    $('#prep-pane').classList.toggle('hidden', panelTab !== 'prep');
+    for (const t of PANEL_TABS) {
+      $('#tab-' + t).classList.toggle('on', t === panelTab);
+      $('#tab-' + t).setAttribute('aria-selected', String(t === panelTab));
     }
+    if (panelTab === 'prep') loadPrep();
     if (onTranscript) {
       $('#transcript-unread').classList.remove('show');
       const list = document.getElementById('ts-list');
@@ -1036,12 +1057,65 @@
   function hideSidebar() { selectTab('chat'); }
   $('#tab-chat').addEventListener('click', () => selectTab('chat'));
   $('#tab-transcript').addEventListener('click', () => selectTab('transcript'));
+  $('#tab-prep').addEventListener('click', () => selectTab('prep'));
   document.querySelector('.p-tabs').addEventListener('keydown', (e) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
-      selectTab(panelTab === 'chat' ? 'transcript' : 'chat');
-      $(panelTab === 'chat' ? '#tab-chat' : '#tab-transcript').focus();
+      const i = PANEL_TABS.indexOf(panelTab);
+      selectTab(PANEL_TABS[(i + (e.key === 'ArrowRight' ? 1 : PANEL_TABS.length - 1)) % PANEL_TABS.length]);
+      $('#tab-' + panelTab).focus();
     }
+  });
+
+  // ---- Prep tab: pre-call context and instructions, saved per mode ----------
+  // Keyed by the active mode ('general' when none), so a sales call and an
+  // investor call each keep their own material. Saved as you type.
+  let prepSaveTimer = null;
+  function prepModeId() { return typeof activeModeId === 'function' ? activeModeId() : 'general'; }
+  function prepEntry(id = prepModeId()) { return ((settings && settings.modeContext) || {})[id] || {}; }
+  function renderPrepCounts() {
+    const n = $('#prep-notes').value.length, i = $('#prep-instructions').value.length;
+    $('#prep-notes-count').textContent = n ? n.toLocaleString() + ' / 20,000' : '';
+    $('#prep-instr-count').textContent = i ? i.toLocaleString() + ' / 2,000' : '';
+  }
+  function renderPrepDot() {
+    const e = prepEntry();
+    $('#prep-filled').classList.toggle('show', !!((e.notes || '').trim() || (e.instructions || '').trim()));
+  }
+  function loadPrep() {
+    const e = prepEntry();
+    $('#prep-mode-name').textContent = $('#mode-label') ? $('#mode-label').textContent : 'General';
+    $('#prep-notes').value = e.notes || '';
+    $('#prep-instructions').value = e.instructions || '';
+    $('#prep-saved').textContent = '';
+    renderPrepCounts();
+  }
+  async function savePrep() {
+    clearTimeout(prepSaveTimer);
+    const id = prepModeId();
+    const entry = { notes: $('#prep-notes').value, instructions: $('#prep-instructions').value };
+    settings.modeContext = { ...(settings.modeContext || {}), [id]: entry };
+    renderPrepDot();
+    try { settings = await halyard.settingsSet({ modeContext: { [id]: entry } }); $('#prep-saved').textContent = 'Saved'; }
+    catch (_) { $('#prep-saved').textContent = 'Not saved'; }
+  }
+  for (const id of ['#prep-notes', '#prep-instructions']) {
+    $(id).addEventListener('input', () => {
+      renderPrepCounts();
+      $('#prep-saved').textContent = '';
+      clearTimeout(prepSaveTimer);
+      prepSaveTimer = setTimeout(savePrep, 600);
+    });
+  }
+  $('#prep-clear').addEventListener('click', async () => {
+    $('#prep-notes').value = ''; $('#prep-instructions').value = '';
+    renderPrepCounts();
+    await savePrep();
+  });
+  $('#prep-run').addEventListener('click', async () => {
+    await savePrep();
+    selectTab('chat');
+    runMode('prep', '');
   });
   // A new final turn: count it, and flag it if the Transcript tab isn't open.
   let transcriptTurns = 0;
@@ -1077,6 +1151,7 @@
   async function loadModes() {
     try { modeList = (await halyard.skillsList()).skills || []; } catch (_) { modeList = []; }
     renderModePill();
+    renderPrepDot();
   }
   function renderModeMenu() {
     const menu = $('#mode-menu');
@@ -1103,6 +1178,8 @@
     applyArchivedFeatures();
     try { settings = await halyard.settingsSet({ skills: settings.skills }); } catch (_) { /* local state stands */ }
     showToast('Mode: ' + $('#mode-label').textContent, 1800);
+    renderPrepDot();
+    if (panelTab === 'prep') loadPrep();
   }
   function openModeMenu() {
     renderModeMenu();
@@ -1359,9 +1436,9 @@
       if (label) { label.textContent = sttState; label.className = 'stt-status stt-streaming'; }
     }
   });
-  halyard.on('sysaudio:silent', ({ seconds }) => {
-    halyard.log(`system audio: silent stream reported (${seconds}s, shared ${sysSurface || 'unknown'})`);
-    if ($('#stop-btn').classList.contains('active')) showSystemAudioBanner('silent', seconds);
+  halyard.on('sysaudio:silent', ({ seconds, kind }) => {
+    halyard.log(`system audio: ${kind || 'silent'} stream reported (${seconds}s, shared ${sysSurface || 'unknown'})`);
+    if ($('#stop-btn').classList.contains('active')) showSystemAudioBanner(kind === 'stalled' ? 'stalled' : 'silent', seconds);
   });
   halyard.on('vad:state', ({ channel, speaking }) => {
     // They kept talking: the question is not finished yet. The next transcript

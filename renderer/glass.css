@@ -62,13 +62,27 @@
   -webkit-mask-composite: xor; mask-composite: exclude;
   pointer-events: none; z-index: 0;
 }
-.glass::after, #toolbar::after, .transcript-sidebar::after {
+.glass::after, .transcript-sidebar::after {
   content: "";
   position: absolute; inset: 0; border-radius: inherit;
   background: radial-gradient(120% 70% at 28% -10%, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 60%);
   pointer-events: none; z-index: 0;
 }
 .glass > *, #toolbar > *, .transcript-sidebar > * { position: relative; z-index: 1; }
+
+/* The toolbar is the window's drag handle, and its pseudo-elements inherit
+   -webkit-app-region: drag. Chromium resolves drag regions in document order,
+   so an ::after layer — which comes after every button — turned the whole
+   toolbar into a drag area and swallowed every click (2026-09-24). No ::after
+   on the toolbar: its inner light is drawn in its own background instead.
+   ::before is safe (it precedes the buttons, which override it). Covered by
+   test/ui/run.js. */
+#toolbar {
+  background:
+    radial-gradient(120% 70% at 28% -10%, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 60%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.02) 42%, rgba(255, 255, 255, 0) 70%),
+    rgb(var(--glass-rgb) / var(--glass-a));
+}
 
 /* Sheets you read or type in are always dense: legibility before transparency. */
 #settings, #onboard, #consent { --glass-a: var(--glass-a-sheet); }
@@ -185,6 +199,8 @@
 .tb-listen.active { background: rgba(255, 90, 90, 0.22) !important; color: #ffb4b4; padding: 0 8px; }
 .tb-listen:not(.active) { background: linear-gradient(180deg, rgba(90, 155, 255, 0.55), rgba(60, 131, 245, 0.45)) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,0.35); }
 .tb-listen-label:empty { display: none; }
+.tb-listen.busy { opacity: 0.6; cursor: progress; }
+.tb-listen.busy .ic { animation: pulse 1.2s ease-in-out infinite; }
 :root[data-capture-paused] .tb-pause { background: rgba(250, 204, 21, 0.25) !important; color: #fde68a; }
 :root[data-capture-paused] #live-dot { background: #facc15 !important; box-shadow: 0 0 0 3px rgba(250,204,21,0.25) !important; animation: none !important; }
 
@@ -253,6 +269,30 @@
 #transcript-pane .ts-footer { border-top: 0; margin-top: 6px; padding-top: 0; display: flex; justify-content: flex-end; }
 #transcript-pane .ts-clear-btn { width: auto; padding: 5px 12px; border-radius: 999px; }
 
+/* Prep pane — pre-call context per mode. */
+#prep-pane { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; max-height: 52vh; overflow-y: auto; }
+#prep-pane.hidden { display: none; }
+.prep-head { display: flex; align-items: baseline; gap: 8px; color: rgba(255,255,255,0.75); font-size: 13px; text-shadow: var(--halo); }
+.prep-head strong { color: #fff; font-weight: 620; }
+.prep-saved { margin-left: auto; font-size: 11.5px; color: rgba(134,239,172,0.9); }
+.prep-label { display: flex; justify-content: space-between; margin-top: 6px; color: rgba(255,255,255,0.9); font: 600 12.5px var(--font); text-shadow: var(--halo); }
+.prep-count { font-weight: 500; color: rgba(255,255,255,0.5); font-variant-numeric: tabular-nums; }
+#prep-pane textarea {
+  width: 100%; resize: vertical; padding: 10px 12px; border: 0; border-radius: 14px; outline: none;
+  background: rgb(var(--glass-rgb) / max(0.6, var(--glass-a-sheet))); color: var(--tx-1);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.35), inset 0 0 0 0.5px rgba(255,255,255,0.12);
+  font: 13px/1.5 var(--font); -webkit-user-select: text; user-select: text;
+}
+#prep-pane textarea:focus { box-shadow: inset 0 1px 2px rgba(0,0,0,0.35), inset 0 0 0 1px rgba(120,170,255,0.6), 0 0 0 3px rgba(60,131,245,0.2); }
+#prep-pane textarea::placeholder { color: rgba(255,255,255,0.42); }
+.prep-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.prep-note { font-size: 11.5px; color: rgba(255,255,255,0.55); text-shadow: var(--halo); }
+.prep-ghost, .prep-primary { height: 32px; padding: 0 14px; border: 0; border-radius: 999px; cursor: pointer; font: 560 12.5px var(--font); transition: transform 260ms var(--spring); }
+.prep-ghost { background: rgb(var(--glass-rgb) / 0.35); color: rgba(255,255,255,0.8); box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), inset 0 0 0 0.5px rgba(255,255,255,0.14); }
+.prep-primary { color: #fff; background: linear-gradient(180deg, #5a9bff, #3c83f5); box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 3px 10px rgba(60,131,245,0.35); }
+.prep-ghost:active, .prep-primary:active { transform: scale(0.96); }
+.p-tab-dot.on-context { background: #86efac; box-shadow: 0 0 6px rgba(134,239,172,0.7); }
+
 /* Mode pill + menu in the panel header. */
 .mode-wrap { position: relative; }
 .mode-pill {
@@ -289,6 +329,49 @@
 .s-glass-row { display: flex; align-items: center; gap: 12px; }
 .s-glass-row input[type="range"] { flex: 1; accent-color: var(--accent); }
 .s-glass-row span { width: 36px; text-align: right; color: var(--tx-mut); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* ---------------------------------------------------------------- settings: one visual language
+   Every page uses the panel's vocabulary: segmented capsule tabs (like Chat |
+   Transcript), capsule buttons, recessed wells for inputs, and inner glass
+   cards. The Anker sync pane used to be an opaque navy page of its own. */
+.s-tabs { gap: 2px; padding: 3px; border-radius: 999px; background: rgb(var(--glass-rgb) / 0.45); box-shadow: inset 0 1px 1px rgba(0,0,0,0.25), inset 0 0 0 0.5px rgba(255,255,255,0.12); flex-wrap: wrap; }
+.s-tab { flex: 1 0 auto; min-width: 0; height: 30px; padding: 0 12px; border: 0 !important; border-radius: 999px !important; background: transparent; color: rgba(255,255,255,0.7); font: 560 12.5px var(--font); }
+.s-tab:hover { color: #fff; background: rgba(255,255,255,0.06); }
+.s-tab.on { color: #fff !important; background: linear-gradient(180deg, rgba(255,255,255,0.20), rgba(255,255,255,0.08)) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), 0 1px 4px rgba(0,0,0,0.25) !important; }
+
+.s-seg button, .s-action, [data-pane="anker"] button, .s-upload-btn {
+  height: 32px; min-height: 0; padding: 0 14px; border: 0 !important; border-radius: 999px !important;
+  background: linear-gradient(180deg, rgba(255,255,255,0.12), rgba(255,255,255,0.04)), rgb(var(--glass-rgb) / 0.35) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.20), inset 0 0 0 0.5px rgba(255,255,255,0.14);
+  color: rgba(255,255,255,0.92); font: 520 12.5px var(--font); cursor: pointer;
+  transition: transform 260ms var(--spring), background 200ms ease;
+}
+.s-seg button:active, .s-action:active, [data-pane="anker"] button:active { transform: scale(0.96); }
+.s-seg button.on { color: #fff; background: linear-gradient(180deg, rgba(90,155,255,0.55), rgba(60,131,245,0.42)) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), inset 0 0 0 0.5px rgba(127,182,255,0.5); }
+.s-action.danger:hover:not(:disabled) { background: rgba(239,68,68,0.25) !important; }
+.s-seg button:disabled, .s-action:disabled, [data-pane="anker"] button:disabled { opacity: 0.45; cursor: default; }
+
+.s-field input, .s-select, #settings textarea, #settings input[type="text"], #settings input[type="password"], #settings input[type="url"], #settings input[type="number"], [data-pane="anker"] input.s-input, [data-pane="anker"] pre {
+  border: 0 !important; border-radius: 12px !important;
+  background: rgb(var(--glass-rgb) / 0.55) !important; color: var(--tx-1) !important;
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.35), inset 0 0 0 0.5px rgba(255,255,255,0.12);
+  font-family: var(--font);
+}
+.s-field input:focus, .s-select:focus, #settings textarea:focus, [data-pane="anker"] input.s-input:focus { box-shadow: inset 0 1px 2px rgba(0,0,0,0.35), inset 0 0 0 1px rgba(120,170,255,0.6), 0 0 0 3px rgba(60,131,245,0.2) !important; }
+.whisper-card, .s-hint-block, .s-skill { border: 0 !important; border-radius: 16px !important; background: rgb(var(--glass-rgb) / 0.35) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), inset 0 0 0 0.5px rgba(255,255,255,0.10); }
+.s-label { color: rgba(255,255,255,0.92); }
+
+[data-pane="anker"] { background: transparent !important; border: 0 !important; padding: 0 !important; color: var(--tx-2) !important; }
+[data-pane="anker"] h2 { font: 650 17px var(--font) !important; color: var(--tx-1); margin: 4px 0 2px !important; letter-spacing: -0.01em; }
+[data-pane="anker"] h3 { font: 600 14px var(--font); color: var(--tx-1); }
+[data-pane="anker"] .s-help { color: var(--tx-mut) !important; font-size: 12px !important; margin-left: 0 !important; }
+[data-pane="anker"] #anker-connection { display: inline-flex; align-self: flex-start; padding: 4px 11px; border-radius: 999px; background: rgb(var(--glass-rgb) / 0.45); font-size: 12px; color: var(--tx-2); margin: 2px 0; }
+[data-pane="anker"] input.s-input { min-height: 36px !important; padding: 8px 12px !important; }
+[data-pane="anker"] #anker-preview { align-self: flex-start; }
+/* A settings pane is a scrolling flex column. Without this, a pane with more
+   content than fits squeezed its children instead of scrolling — the Anker
+   pane's "Preview current transcript" button was rendered 0 px tall. */
+.s-tab-pane > * { flex-shrink: 0; }
 
 /* Banners and toasts read over any backdrop. */
 #mic-perm-banner, #sys-audio-banner, #halyard-status { border-radius: 18px; text-shadow: var(--halo); }

@@ -42,6 +42,7 @@
           <div class="p-tabs" role="tablist" aria-label="Panel view">
             <button class="p-tab on" id="tab-chat" role="tab" aria-selected="true" aria-controls="messages">Chat</button>
             <button class="p-tab" id="tab-transcript" role="tab" aria-selected="false" aria-controls="transcript-pane">Transcript<span class="p-tab-count" id="transcript-count"></span><span class="p-tab-dot" id="transcript-unread" aria-hidden="true"></span></button>
+            <button class="p-tab" id="tab-prep" role="tab" aria-selected="false" aria-controls="prep-pane">Prep<span class="p-tab-dot on-context" id="prep-filled" aria-hidden="true"></span></button>
           </div>
           <div class="spacer"></div>
           <!-- Mode: which kind of call this is. Switchable mid-call. -->
@@ -58,6 +59,21 @@
           <!-- Left column: AI responses -->
           <div id="panel-main">
             <div id="messages" role="tabpanel" aria-labelledby="tab-chat"></div>
+
+            <!-- Prep: context and instructions for the current mode, before the call. -->
+            <div id="prep-pane" class="hidden" role="tabpanel" aria-labelledby="tab-prep">
+              <div class="prep-head">Preparing for <strong id="prep-mode-name">General</strong><span class="prep-saved" id="prep-saved" aria-live="polite"></span></div>
+              <label class="prep-label" for="prep-notes">Context for this call <span id="prep-notes-count" class="prep-count"></span></label>
+              <textarea id="prep-notes" rows="7" spellcheck="false" maxlength="20000" placeholder="Paste anything the call is about: the agenda, notes on who you're meeting, their LinkedIn, an email thread, your metrics, the job ad…"></textarea>
+              <label class="prep-label" for="prep-instructions">Instructions for this mode <span id="prep-instr-count" class="prep-count"></span></label>
+              <textarea id="prep-instructions" rows="3" spellcheck="false" maxlength="2000" placeholder="How Halyard should answer in this mode, e.g. Keep answers under 30 seconds. Always bring it back to the annual plan."></textarea>
+              <div class="prep-actions">
+                <span class="prep-note">Saved for this mode only, and sent to the model only while it's active.</span>
+                <div class="spacer"></div>
+                <button id="prep-clear" class="prep-ghost">Clear</button>
+                <button id="prep-run" class="prep-primary">Prepare me</button>
+              </div>
+            </div>
 
             <!-- Live transcript, in the panel (replaces the floating sidebar). -->
             <div id="transcript-pane" class="hidden" role="tabpanel" aria-labelledby="tab-transcript">
@@ -138,13 +154,13 @@
 
       <!-- Tab bar -->
       <div class="s-tabs">
-        <button class="s-tab on" data-tab="keys">🔑 Keys</button>
+        <button class="s-tab on" data-tab="keys">Keys</button>
         <button class="s-tab" data-tab="transcription">Audio</button>
         <button class="s-tab" data-tab="anker">Anker sync</button>
-        <button class="s-tab" data-tab="profile" data-archive-group="interview-prep" data-archived>📄 Profile</button>
-        <button class="s-tab" data-tab="prep" data-archive-group="interview-prep" data-archived>🎯 Interview Prep</button>
-        <button class="s-tab" data-tab="style">✨ Style</button>
-        <button class="s-tab" data-tab="qa" data-archive-group="interview-prep" data-archived>💬 Q&amp;A</button>
+        <button class="s-tab" data-tab="profile" data-archive-group="interview-prep" data-archived>Profile</button>
+        <button class="s-tab" data-tab="prep" data-archive-group="interview-prep" data-archived>Interview prep</button>
+        <button class="s-tab" data-tab="style">Style</button>
+        <button class="s-tab" data-tab="qa" data-archive-group="interview-prep" data-archived>Q&amp;A</button>
       </div>
 
       <!-- Tab: Keys -->

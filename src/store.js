@@ -69,6 +69,10 @@ const DEFAULTS = {
   glassDensity: 50,
   // Composer "Use Screen" chip: attach a screenshot to typed questions.
   useScreen: true,
+  // Pre-call context per mode (the panel's Prep tab), keyed by mode id or
+  // 'general': { notes, instructions }. Sent to the model only while that mode
+  // is active.
+  modeContext: {},
   // Window position
   windowX: null,
   windowY: null,

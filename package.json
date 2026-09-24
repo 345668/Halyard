@@ -1,7 +1,7 @@
 {
   "name": "halyard",
   "version": "0.2.2",
-  "description": "Halyard — Anker call intelligence: real-time transcription, a rolling brief of the whole conversation, and answers while you are still in it. Three separate inputs (screen, mic, system audio), your own AI keys, nothing hosted.",
+  "description": "Halyard \u2014 Anker call intelligence: real-time transcription, a rolling brief of the whole conversation, and answers while you are still in it. Three separate inputs (screen, mic, system audio), your own AI keys, nothing hosted.",
   "license": "GPL-3.0-or-later",
   "author": "Anker",
   "main": "main.js",
@@ -16,7 +16,8 @@
     "dist:win": "electron-builder --win",
     "pack:win": "electron-builder --win --dir",
     "dist:linux": "electron-builder --linux AppImage --x64",
-    "dist:linux:arm64": "electron-builder --linux AppImage --arm64"
+    "dist:linux:arm64": "electron-builder --linux AppImage --arm64",
+    "test:ui": "electron test/ui/run.js"
   },
   "keywords": [
     "electron",
