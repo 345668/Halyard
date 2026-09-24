@@ -1,14 +1,13 @@
 {
-  "name": "cue",
+  "name": "halyard",
   "version": "0.2.2",
-  "description": "Open-source cross-platform invisible AI overlay — three separate inputs (screen, mic, system audio) into an LLM. A Cluely-style copilot for meetings and coding problems.",
+  "description": "Halyard \u2014 Anker call intelligence: real-time transcription, a rolling brief of the whole conversation, and answers while you are still in it. Three separate inputs (screen, mic, system audio), your own AI keys, nothing hosted.",
   "license": "GPL-3.0-or-later",
-  "author": "cue",
+  "author": "Anker",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "postinstall": "node scripts/rename-electron.js",
     "prepare:whisper": "node scripts/prepare-whisper-runtime.js",
     "verify:whisper-runtime": "node scripts/verify-whisper-runtime.js",
     "pack": "electron-builder --dir",
@@ -17,7 +16,8 @@
     "dist:win": "electron-builder --win",
     "pack:win": "electron-builder --win --dir",
     "dist:linux": "electron-builder --linux AppImage --x64",
-    "dist:linux:arm64": "electron-builder --linux AppImage --arm64"
+    "dist:linux:arm64": "electron-builder --linux AppImage --arm64",
+    "test:ui": "electron test/ui/run.js"
   },
   "keywords": [
     "electron",
@@ -28,7 +28,7 @@
     "cross-platform"
   ],
   "devDependencies": {
-    "electron": "33.2.1",
+    "electron": "^44.4.3",
     "electron-builder": "^26.15.3",
     "extract-zip": "^2.0.1",
     "resedit": "^3.0.2",
@@ -40,6 +40,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.32.1",
     "@google/genai": "^2.12.0",
+    "@ricky0123/vad-web": "^0.0.31",
     "lucide-static": "^0.468.0",
     "mammoth": "^1.8.0",
     "openai": "^4.73.0",

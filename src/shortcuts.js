@@ -3,7 +3,7 @@
 
 const DEFAULTS = {
   assist: 'CommandOrControl+Return',
-  leetcode: 'CommandOrControl+H',
+  leetcode: 'CommandOrControl+Shift+H', // not ⌘H: that is macOS's own "Hide app"
   quit: 'CommandOrControl+Shift+X',
   hide: 'Shift+Q', // Windows-only convenience (no Cmd key)
   listening: 'CommandOrControl+Shift+L',

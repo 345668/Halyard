@@ -14,16 +14,37 @@ class AdaptiveVAD {
     this.frameDurationMs = options.frameDurationMs || 30; // 30ms frames
     this.frameSize = Math.floor(this.sampleRate * this.frameDurationMs / 1000);
 
-    // Energy thresholds with hysteresis
-    this.onsetThreshold = options.onsetThreshold || 250;   // RMS to trigger speech start
-    this.offsetThreshold = options.offsetThreshold || 150;  // RMS to trigger speech end (lower = hysteresis)
-    this.silenceFrames = options.silenceFrames || 15;       // frames of silence before end (~450ms)
+    // Thresholds are RATIOS of the measured noise floor, not absolute RMS.
+    //
+    // They used to be absolute — 250 onset, 150 offset — and
+    // docs/vad-evaluation-2026-09-20.md measured what that costs against real
+    // speech in real rooms: at 10 dB SNR the room noise alone sits near 285,
+    // above both, so the VAD entered speech on room tone and never left. Most
+    // clips produced no utterance boundary at all. Speech level varies from
+    // 900 to 3500 RMS across normal microphone placements and rooms vary
+    // further, so no single absolute pair can separate them.
+    //
+    // Values chosen by sweeping against the corpus, not by intuition: this row
+    // gave one utterance per clip at 20 dB and 0.7-0.8 below it, with ~6 s mean
+    // duration — against the absolute thresholds' 0.3-0.8 at 575-2100 ms.
+    this.onsetRatio = options.onsetRatio || 3.0;
+    this.offsetRatio = options.offsetRatio || 1.6;
+    this.silenceFrames = options.silenceFrames || 10;      // ~300ms of silence ends a turn
     this.minSpeechFrames = options.minSpeechFrames || 4;   // minimum frames to count as speech (~120ms)
 
-    // Adaptive noise floor
+    // Noise floor by minimum statistics (Martin, IEEE TSAP 2001), tracked
+    // regardless of the state machine. Adapting only during 'silence'
+    // deadlocks: room tone above the onset flips the state on the first frame,
+    // adaptation never runs again, and the floor stays wrong forever. The
+    // minimum of a window longer than a breath is the room, because people
+    // pause.
     this.noiseFloor = 80;
-    this.noiseAdaptRate = 0.02;    // how fast noise floor adapts
-    this.noiseMaxAdapt = 400;      // don't adapt above this
+    this.energyWindow = options.energyWindow || 150;       // ~4.5 s
+    this.energies = [];
+    this.floorMin = options.floorMin || 15;
+    // Retained for callers that still pass them; unused by the ratio logic.
+    this.noiseAdaptRate = 0.02;
+    this.noiseMaxAdapt = 400;
 
     // State machine
     this.state = 'silence'; // 'silence' | 'speech' | 'trailing'
@@ -61,16 +82,16 @@ class AdaptiveVAD {
   }
 
   _processFrame(energy) {
-    // Adapt noise floor during silence
-    if (this.state === 'silence') {
-      if (energy < this.noiseMaxAdapt) {
-        this.noiseFloor = this.noiseFloor * (1 - this.noiseAdaptRate) + energy * this.noiseAdaptRate;
-      }
-    }
+    this.energies.push(energy);
+    if (this.energies.length > this.energyWindow) this.energies.shift();
+    let min = Infinity;
+    for (const e of this.energies) if (e < min) min = e;
+    // Smoothed toward the window minimum so one quiet frame cannot yank the
+    // estimate down, and one loud room cannot pin it up.
+    this.noiseFloor = this.noiseFloor * 0.9 + Math.max(this.floorMin, min) * 0.1;
 
-    // Dynamic thresholds based on noise floor
-    const dynamicOnset = Math.max(this.onsetThreshold, this.noiseFloor * 2.5);
-    const dynamicOffset = Math.max(this.offsetThreshold, this.noiseFloor * 1.5);
+    const dynamicOnset = this.noiseFloor * this.onsetRatio;
+    const dynamicOffset = this.noiseFloor * this.offsetRatio;
 
     const isSpeech = energy > dynamicOnset;
     const isSilence = energy < dynamicOffset;

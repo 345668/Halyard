@@ -1,10 +1,19 @@
 // Simple JSON-file settings store (avoids native modules so `npm install` stays clean).
+//
+// Provider API keys are the exception: they live encrypted in provider-keys.enc
+// through the OS credential store, never in halyard-data.json. getSettings() still
+// returns them under `apiKeys` and setSettings() still accepts them there, so
+// every caller is unchanged — only the location on disk differs.
 const fs = require('fs');
 const path = require('path');
-const { app } = require('electron');
+const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./openai-compatible');
+const { createProviderKeys } = require('./provider-keys');
 
-const FILE = path.join(app.getPath('userData'), 'cue-data.json');
+const FILE = path.join(app.getPath('userData'), 'halyard-data.json');
+const KEYS_FILE = path.join(app.getPath('userData'), 'provider-keys.enc');
+
+const providerKeys = createProviderKeys({ file: KEYS_FILE, safeStorage });
 
 // Cap on the user's custom response rules. Generous but bounded: anything longer
 // should live in a real prompt file, not in a settings field.
@@ -22,6 +31,8 @@ const DEFAULTS = {
   baseUrl: '',
   minimaxRegion: 'global_en',
   qwenRegion: 'intl',
+  // Used only for requests that attach a screenshot.
+  qwenVisionModel: 'qwen-vl-max',
   apiKeys: { openai: '', anthropic: '', gemini: '', deepgram: '', custom: '', ollama: '', groq: '', minimax: '' , qwen: '', azure: '' },
   azureEndpoint: '',
   // Tab 2: Profile
@@ -40,6 +51,28 @@ const DEFAULTS = {
   // points", "casual tone". Applied to every LLM mode EXCEPT LeetCode (kept
   // strict for coding problems).
   aiRules: '',
+  // Features kept in the codebase but hidden from the UI. true = archived.
+  // interviewPrep: the prep chips and the Profile, Interview Prep and Q&A tabs
+  // (archived 2026-09-23). Their stored fields above are kept, and are only
+  // sent to the model while the interview skill below is on. Turning that
+  // skill on shows this UI again.
+  archivedFeatures: { interviewPrep: true },
+  // Opt-in specialisations of call intelligence (src/skills.js). Off means the
+  // default call prompts, with no personal documents sent to the model.
+  // interview: answer as a job candidate using the résumé, JD and STAR stories;
+  // switching it on also shows the archived interview-prep UI to edit them.
+  skills: { interview: false },
+  // Answer a complete question from the other side as soon as they pause,
+  // without a click (renderer.js autoAnswer). Only while listening.
+  autoAnswer: true,
+  // Liquid Glass density, 0–100 (renderer/glass.css). Lower = more see-through.
+  glassDensity: 50,
+  // Composer "Use Screen" chip: attach a screenshot to typed questions.
+  useScreen: true,
+  // Pre-call context per mode (the panel's Prep tab), keyed by mode id or
+  // 'general': { notes, instructions }. Sent to the model only while that mode
+  // is active.
+  modeContext: {},
   // Window position
   windowX: null,
   windowY: null,
@@ -54,15 +87,19 @@ const DEFAULTS = {
     ollama: { fast: 'llama3.2', smart: 'llama3.3' },
     groq: { fast: 'llama-3.1-8b-instant', smart: 'llama-3.3-70b-versatile' },
     minimax: { fast: 'MiniMax-M2.7', smart: 'MiniMax-M3' },
-    // Qwen vision models handle both text and screenshots, so they work for
-    // every cue mode out of the box. Swap in qwen-max / qwen-plus (text-only)
-    // for the strongest coding answers when the screen isn't needed.
-    qwen: { fast: 'qwen-vl-plus', smart: 'qwen-vl-max' },
+    // Conversational by default, the same tiers Anker's router uses: this is a
+    // call copilot, so dialogue is the common case. A request that carries a
+    // screenshot is sent to qwenVisionModel instead (see qwenModelFor in
+    // llm.js), so the screen features keep working without the user having to
+    // pick a model that does both.
+    qwen: { fast: 'qwen-flash', smart: 'qwen-plus' },
     azure: { fast: 'gpt-4o-mini', smart: 'gpt-4o' }
   }
 };
 
 let data = null;
+// Set when saved keys exist but the OS store could not be unlocked this session.
+let keyStoreError = null;
 
 function deepMerge(base, over) {
   const out = Array.isArray(base) ? base.slice() : { ...base };
@@ -80,23 +117,69 @@ function deepMerge(base, over) {
   return out;
 }
 
+/**
+ * One-time move of plaintext keys out of halyard-data.json.
+ *
+ * Ordering matters: the encrypted copy is written and confirmed BEFORE the
+ * plaintext is scrubbed, so an interruption or a locked credential store can
+ * never lose the user's keys — the worst case is that the migration runs again
+ * next launch. When the OS store is unavailable the keys are left exactly where
+ * they are rather than deleted; there is nowhere safer to put them yet.
+ */
+function migratePlaintextKeys(fileKeys) {
+  const present = Object.entries(fileKeys || {}).filter(([, v]) => typeof v === 'string' && v.trim());
+  if (!present.length || !providerKeys.available()) return false;
+  try {
+    providerKeys.save({ ...providerKeys.load(), ...Object.fromEntries(present) });
+    return true;
+  } catch { return false; }
+}
+
 function load() {
   if (data) return data;
-  try { data = deepMerge(DEFAULTS, JSON.parse(fs.readFileSync(FILE, 'utf8'))); }
-  catch { data = deepMerge(DEFAULTS, {}); }
+  let onDisk = {};
+  try { onDisk = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { onDisk = {}; }
 
+  const migrated = migratePlaintextKeys(onDisk.apiKeys);
+  data = deepMerge(DEFAULTS, onDisk);
 
+  // The encrypted store is authoritative; anything still in the JSON file is
+  // legacy and is dropped from memory so it cannot be written back out.
+  let stored = {};
+  try { stored = providerKeys.load(); }
+  catch (e) { keyStoreError = e.message; }
+  data.apiKeys = deepMerge(DEFAULTS.apiKeys, stored);
+
+  // Rewrite without the plaintext block only once the ciphertext is durable.
+  if (migrated) save();
   return data;
 }
-function save() { try { fs.writeFileSync(FILE, JSON.stringify(data, null, 2)); } catch (e) { /* ignore */ } }
+
+/** Persist non-secret settings. apiKeys are deliberately never written here. */
+function save() {
+  try {
+    const { apiKeys, ...rest } = data;
+    fs.writeFileSync(FILE, JSON.stringify(rest, null, 2));
+  } catch (e) { /* ignore */ }
+}
 
 module.exports = {
   MAX_AI_RULES_CHARS,
   getSettings() { return load(); },
+  /** Null unless saved keys exist but could not be unlocked this session. */
+  getKeyStoreError() { load(); return keyStoreError; },
   setSettings(patch) {
     load();
     const nextSettings = deepMerge(data, patch || {});
     nextSettings.baseUrl = normalizeBaseUrl(nextSettings.baseUrl);
+
+    // Route secrets to the encrypted store. A failure here must surface rather
+    // than silently drop the key or fall back to writing it in the clear.
+    if (patch && patch.apiKeys) {
+      providerKeys.save(deepMerge(providerKeys.load(), patch.apiKeys));
+      keyStoreError = null;
+    }
+
     data = nextSettings;
     save();
     return data;

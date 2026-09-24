@@ -9,7 +9,7 @@ const extractZip = require('extract-zip');
 const tar = require('tar');
 const {
   WHISPER_CPP_VERSION,
-  SOURCE_ARCHIVE_SHA256,
+  SOURCE_COMMIT_SHA,
   getRuntimeTarget,
   getRuntimeExecutablePath
 } = require('../src/whisper-runtime-manifest');
@@ -39,6 +39,36 @@ async function sha256(filePath) {
   return hash.digest('hex');
 }
 
+/**
+ * The commit a GitHub source archive was generated from.
+ *
+ * GitHub writes it into the zip's end-of-central-directory comment, which is
+ * the last structure in the file: the 4-byte signature 0x06054b50, then 18
+ * bytes of fields, then a 2-byte comment length, then the comment.
+ *
+ * Read backwards, because the EOCD is at the end and its offset is not fixed —
+ * the comment itself is variable length. 64 KiB + 22 is the largest an EOCD
+ * with a maximal comment can be, so a tail that size always contains it.
+ */
+async function readArchiveCommitSha(filePath) {
+  const { size } = await fs.promises.stat(filePath);
+  const tailLength = Math.min(size, 0xffff + 22);
+  const tail = Buffer.alloc(tailLength);
+  const handle = await fs.promises.open(filePath, 'r');
+  try {
+    await handle.read(tail, 0, tailLength, size - tailLength);
+  } finally {
+    await handle.close();
+  }
+  for (let offset = tail.length - 22; offset >= 0; offset -= 1) {
+    if (tail.readUInt32LE(offset) !== 0x06054b50) continue;
+    const commentLength = tail.readUInt16LE(offset + 20);
+    const comment = tail.subarray(offset + 22, offset + 22 + commentLength).toString('ascii').trim();
+    return /^[0-9a-f]{40}$/.test(comment) ? comment : null;
+  }
+  return null;
+}
+
 async function downloadArtifact(url, destinationPath, expectedBytes, expectedSha256) {
   const response = await fetch(url, { redirect: 'follow' });
   if (!response.ok || !response.body) throw new Error(`Download failed with HTTP ${response.status}: ${url}`);
@@ -58,8 +88,14 @@ async function downloadArtifact(url, destinationPath, expectedBytes, expectedSha
   if (expectedBytes && fileStats.size !== expectedBytes) {
     throw new Error(`Artifact size mismatch: expected ${expectedBytes}, received ${fileStats.size}.`);
   }
-  const actualSha256 = await sha256(destinationPath);
-  if (actualSha256 !== expectedSha256) throw new Error('Artifact checksum verification failed.');
+  // A null expectation means the caller verifies the artifact another way —
+  // the macOS source build checks the archive's embedded commit instead.
+  if (expectedSha256) {
+    const actualSha256 = await sha256(destinationPath);
+    if (actualSha256 !== expectedSha256) {
+      throw new Error(`Artifact checksum verification failed for ${url}\n  expected ${expectedSha256}\n  received ${actualSha256}`);
+    }
+  }
 }
 
 async function findFile(rootDirectory, filename) {
@@ -167,6 +203,25 @@ async function extractTarWithMaterializedLinks(archivePath, extractionDirectory)
   }
 }
 
+/**
+ * cmake is a prerequisite, not a dependency — it cannot be installed from here.
+ * Without this check its absence surfaces as `spawnSync cmake ENOENT` and a
+ * Node stack trace, several minutes into a download, which says nothing about
+ * what to do next.
+ */
+function assertCMakeAvailable() {
+  try {
+    execFileSync('cmake', ['--version'], { stdio: 'ignore', windowsHide: true });
+  } catch {
+    throw new Error(
+      'cmake is required to build the whisper.cpp runtime from source, and is not installed.\n' +
+      '  macOS:   brew install cmake\n' +
+      '  Ubuntu:  sudo apt install cmake\n' +
+      'Then run `npm run prepare:whisper` again.'
+    );
+  }
+}
+
 function runCMake(argumentsList, workingDirectory) {
   execFileSync('cmake', argumentsList, {
     cwd: workingDirectory,
@@ -181,11 +236,25 @@ async function prepareMacTarget(target, temporaryDirectory, destinationDirectory
     throw new Error(`The ${target.key} runtime must be compiled on macOS.`);
   }
 
+  assertCMakeAvailable();
+
   const sourceArchivePath = path.join(temporaryDirectory, `whisper.cpp-${WHISPER_CPP_VERSION}.zip`);
   const sourceExtractionDirectory = path.join(temporaryDirectory, 'source');
   const buildDirectory = path.join(temporaryDirectory, 'build');
   await fs.promises.mkdir(sourceExtractionDirectory, { recursive: true });
-  await downloadArtifact(target.url, sourceArchivePath, null, SOURCE_ARCHIVE_SHA256);
+  // Fetched by commit, and verified as that commit. A byte hash would be
+  // checking GitHub's compression settings; this checks that we are about to
+  // compile the source the pinned commit contains.
+  await downloadArtifact(target.url, sourceArchivePath, null, null);
+  const archiveCommit = await readArchiveCommitSha(sourceArchivePath);
+  if (archiveCommit !== SOURCE_COMMIT_SHA) {
+    throw new Error(
+      `whisper.cpp source archive is not the pinned commit.\n` +
+      `  expected ${SOURCE_COMMIT_SHA}\n` +
+      `  received ${archiveCommit || '(no commit recorded in the archive)'}\n` +
+      `Refusing to compile it.`
+    );
+  }
   await extractZip(sourceArchivePath, { dir: sourceExtractionDirectory });
   const sourceDirectory = path.dirname(await findFile(sourceExtractionDirectory, 'CMakeLists.txt'));
 
@@ -242,7 +311,7 @@ async function prepareWhisperRuntime({
   const cachedRuntimeDirectory = path.join(cacheRoot, target.key);
 
   if (!(await hasCurrentRuntime(cachedRuntimeDirectory, target))) {
-    const temporaryDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cue-whisper-runtime-'));
+    const temporaryDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'halyard-whisper-runtime-'));
     const preparedDirectory = path.join(temporaryDirectory, 'prepared');
     try {
       if (target.kind === 'archive') {

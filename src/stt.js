@@ -12,18 +12,39 @@ const BASE_VOCAB = 'CI/CD, Docker, Kubernetes, Terraform, Jenkins, AWS, Azure, G
 function looksLikeHallucination(raw) {
   const trimmed = (raw || '').trim();
   if (!trimmed) return true;
-  if (/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\s]+$/u.test(trimmed)) return true;
-  const t = trimmed.replace(/[.,!?…]+$/g, '').trim().toLowerCase();
-  const artifacts = new Set([
-    'thank you', 'thank you very much', 'thank you for watching', 'thanks for watching',
-    'please subscribe', 'like and subscribe', 'bye-bye', 'bye bye', 'bye', 'you', 'okay'
-  ]);
-  return artifacts.has(t);
+  // Musical notes are as common a silence artefact as "thank you" and are not
+  // Emoji_Presentation, so the pictographic classes alone let ♪♪ straight
+  // through into transcripts.
+  if (/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\u2669-\u266F\s]+$/u.test(trimmed)) return true;
+
+  // Whisper emits these in runs on silence — "Thank you for watching. Thanks
+  // for watching. Bye!" arrived as ONE turn, and an exact-match set cannot see
+  // it. A turn is an artefact when every sentence in it is one.
+  const sentences = trimmed
+    .split(/(?<=[.!?…])\s+/)
+    .map((part) => part.replace(/[.,!?…♪♫\s]+$/g, '').replace(/^[\s♪♫]+/g, '').trim().toLowerCase())
+    .filter(Boolean);
+  if (!sentences.length) return true;
+  return sentences.every((sentence) => ARTIFACTS.has(sentence));
 }
+
+const ARTIFACTS = new Set([
+  'thank you', 'thank you very much', 'thank you so much', 'thanks', 'thanks a lot',
+  'thank you for watching', 'thanks for watching', 'thank you for listening',
+  'please subscribe', 'like and subscribe', 'subscribe',
+  'bye-bye', 'bye bye', 'bye', 'goodbye', 'see you', 'see you next time',
+  'you', 'okay', 'ok', 'mm-hmm', 'mmhmm', 'uh', 'um',
+]);
 
 function buildVocabPrompt(settings) {
   const s = settings || {};
-  const text = (s.resumeText || '') + ' ' + (s.jobDescription || '');
+  // Names and terms from the résumé and job description help the recogniser,
+  // but they are personal documents: they leave the machine only while the
+  // interview skill that owns them is on (the same rule as the prompts,
+  // src/skills.js). Before 2026-09-24 they went to every cloud transcription
+  // request.
+  const interview = !!(s.skills && s.skills.interview === true);
+  const text = interview ? (s.resumeText || '') + ' ' + (s.jobDescription || '') : '';
   const proper = Array.from(new Set(text.match(/\b([A-Z][a-zA-Z0-9+.#]{2,}|[A-Z]{2,6})\b/g) || []));
   let prompt = BASE_VOCAB + (proper.length ? ', ' + proper.slice(0, 60).join(', ') : '');
   if (prompt.length > 850) prompt = prompt.slice(0, 850);
@@ -74,12 +95,32 @@ function createSTT(settings) {
   }
   if (keys.openai && chain.length > 1) chain.unshift(chain.splice(chain.findIndex((c) => c.p === 'openai'), 1)[0]);
 
+  /**
+   * Why this path cannot transcribe, in the caller's terms.
+   *
+   * This builds a chain of CLOUD providers only — local Whisper runs through
+   * src/local-whisper-transcriber.js on a separate path, and audio never
+   * reaches here while it is running (see routeAudio in main.js). So an empty
+   * chain means two very different things, and saying "add a cloud key" for
+   * both of them told a local-only install to go and buy a key it had
+   * deliberately avoided needing.
+   */
+  const unavailableReason = chain.length
+    ? null
+    : selectedProvider === 'local'
+      ? 'Local Whisper is selected but is not running. Check the runtime and model under Settings → Audio; no audio was sent anywhere.'
+      : selectedProvider !== 'auto'
+        ? `${selectedProvider} is selected for transcription but has no API key. Add one in Settings, or switch provider.`
+        : 'No transcription key set. Add an OpenAI (Whisper), Deepgram, or Gemini key in Settings to enable listening. Screen/LeetCode features work without it.';
+
   let disabledUntil = 0;
   let lastProvider = null;
 
   return {
     available: chain.length > 0,
     providers: chain.map((c) => c.p),
+    selectedProvider,
+    unavailableReason,
     async transcribe(pcm) {
       if (!chain.length || !pcm || pcm.length < 3200) return { text: '' };
       const now = Date.now();

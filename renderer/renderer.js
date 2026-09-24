@@ -1,16 +1,24 @@
-/* cue renderer — UI state, mic capture, IPC, streaming render. */
+/* Halyard renderer — UI state, mic capture, IPC, streaming render. */
 (function () {
   const { icon } = window.ICONS;
-  const cue = window.cue; // exposed by preload
+  const Halyard = window.halyard; // exposed by preload
   const $ = (s) => document.querySelector(s);
-  const isWindows = cue.platform === 'win32';
-  const isMac = cue.platform === 'darwin';
+  const isWindows = halyard.platform === 'win32';
+  const isMac = halyard.platform === 'darwin';
 
   // ---- paint icons -------------------------------------------------------
-  $('#logo-btn').innerHTML = icon('logo', { size: 18 });
-  $('.tb-hide .chev').innerHTML = icon('chevron-down', { size: 14 });
-  $('#stop-btn').innerHTML = icon('stop-square', { size: 15 });
+  $('#brand-btn .tb-mark').innerHTML = icon('logo', { size: 18 });
+  $('#brand-btn .chev').innerHTML = icon('chevron-down', { size: 14 });
+  $('#pause-btn .ic').innerHTML = icon('pause', { size: 13 });
+  $('#hide-btn .ic').innerHTML = icon('eye-off', { size: 15 });
+  $('#menu-guide .ic').innerHTML = icon('book-open', { size: 15 });
+  $('#menu-settings .ic').innerHTML = icon('settings', { size: 15 });
+  $('#menu-quit .ic').innerHTML = icon('power', { size: 15 });
   $('#quit-btn').innerHTML = icon('x', { size: 14 });
+  // The button was drawn but never wired: the handler added with it in
+  // bbf9e21 was lost in b39b094, so clicking ✕ did nothing and ⌘⇧X was the
+  // only way out.
+  $('#quit-btn').addEventListener('click', () => halyard.quit());
   document.querySelector('.act[data-mode="assist"] .ic').innerHTML = icon('sparkles', { size: 16 });
   document.querySelector('.act[data-mode="say"] .ic').innerHTML = icon('wand-sparkles', { size: 16 });
   document.querySelector('.act[data-mode="followup"] .ic').innerHTML = icon('message-circle', { size: 16 });
@@ -149,7 +157,7 @@
   function runMode(mode, text) {
     if (busy) return;
     setBusy(true);
-    cue.ask({ mode, text: text || '' });
+    halyard.ask({ mode, text: text || '', useScreen: !(settings && settings.useScreen === false) });
   }
 
   document.querySelectorAll('.act').forEach((btn) => {
@@ -165,6 +173,51 @@
   let inputFromSTT = false;
   let sttFillTimer = null;
   let questionFinalizeTimer = null;
+
+  // ---- Liquid Glass state (renderer/glass.css) ----
+  // rest: nearly clear while Halyard waits · engaged: pointer over it or typing
+  // · reading: an answer is streaming or just arrived. Reuses the pointer check
+  // the click-through code already does, instead of a second listener.
+  const READING_HOLD_MS = 20000;
+  let glassPointerOver = false, glassReading = false, glassReadTimer = null;
+  function updateGlassState() {
+    const typing = document.activeElement === input;
+    const state = glassReading ? 'reading' : (glassPointerOver || typing) ? 'engaged' : 'rest';
+    if (document.documentElement.dataset.glassState !== state) document.documentElement.dataset.glassState = state;
+  }
+  function applyGlassDensity(value) {
+    const v = Math.max(0, Math.min(100, Number.isFinite(Number(value)) ? Number(value) : 50));
+    document.documentElement.style.setProperty('--glass-density', String(v / 100));
+    return v;
+  }
+  function holdReading() {
+    glassReading = true; updateGlassState();
+    clearTimeout(glassReadTimer);
+  }
+  function releaseReadingLater() {
+    clearTimeout(glassReadTimer);
+    glassReadTimer = setTimeout(() => { glassReading = false; updateGlassState(); }, READING_HOLD_MS);
+  }
+  document.documentElement.dataset.glassState = 'rest';
+  // ---- auto-answer: answer a complete question when the other side pauses ----
+  const AUTO_ANSWER_PAUSE_MS = 1000;
+  let autoAnswerPending = false;
+  function autoAnswerOn() {
+    return !!(settings && settings.autoAnswer !== false) && $('#stop-btn').classList.contains('active') && !capturePaused;
+  }
+  // Same path as pressing Enter on the filled question. If an answer is still
+  // streaming, the question waits and goes the moment it finishes, instead of
+  // being dropped by main's busy check.
+  function autoAnswer() {
+    if (!inputFromSTT || !input.value.trim()) return;
+    if (busy) { autoAnswerPending = true; return; }
+    autoAnswerPending = false;
+    send();
+  }
+  function cancelAutoAnswer() {
+    clearTimeout(questionFinalizeTimer);
+    autoAnswerPending = false;
+  }
   let softClearTimer = null;
   let userSpeechStart = null;
 
@@ -340,16 +393,20 @@
     updateQuestionReadyState();
     updateSendButtonState(); // FIX #9: Update send button state
 
-    // Reset the idle timer — after 2s of silence, check if question is complete
+    // Reset the idle timer — after a pause, check if the question is complete.
+    // With auto-answer on, a complete question is answered right there: the
+    // pause IS the trigger (asked for 2026-09-23 — "it doesn't listen for
+    // pauses"). Shorter wait then, because the transcript already arrives after
+    // the speaker's own pause, and every extra second is lag.
     clearTimeout(questionFinalizeTimer);
     questionFinalizeTimer = setTimeout(() => {
       if (isLikelyCompleteQuestion(input.value)) {
         composer.classList.add('stt-ready');
         updateSendButtonState(); // FIX #9: Update send button when ready
-        // Subtle notification that question is ready
-        showToast('Press Enter to answer', 2500);
+        if (autoAnswerOn()) autoAnswer();
+        else showToast('Press Enter to answer', 2500); // Subtle notification that question is ready
       }
-    }, 1800);
+    }, autoAnswerOn() ? AUTO_ANSWER_PAUSE_MS : 1800);
 
     // After 8s of no new words, save to history and keep stable
     clearTimeout(sttFillTimer);
@@ -474,8 +531,8 @@
     syncPlaceholder();
     updateSendButtonState(); // FIX #9: Update send button on input change
   });
-  input.addEventListener('focus', () => { composer.classList.add('focused'); placeholder.classList.add('hidden'); });
-  input.addEventListener('blur', () => { composer.classList.remove('focused'); syncPlaceholder(); });
+  input.addEventListener('focus', () => { composer.classList.add('focused'); placeholder.classList.add('hidden'); updateGlassState(); });
+  input.addEventListener('blur', () => { composer.classList.remove('focused'); syncPlaceholder(); updateGlassState(); });
   $('#input-area').addEventListener('click', () => input.focus());
 
   function send() {
@@ -547,30 +604,99 @@
   smartBtn.addEventListener('click', async () => {
     settings.smart = !settings.smart;
     smartBtn.classList.toggle('on', settings.smart);
-    await cue.settingsSet({ smart: settings.smart });
+    await halyard.settingsSet({ smart: settings.smart });
   });
 
   // Hide / collapse
   function toggleHide() {
     const collapsed = $('#panel').classList.toggle('collapsed');
-    $('#hide-btn').classList.toggle('collapsed', collapsed);
+    $('#brand-btn').classList.toggle('collapsed', collapsed);
+    $('#hide-btn .tb-menu-label').textContent = collapsed ? 'Show panel' : 'Hide panel';
     $('#live-dot').style.display = collapsed ? 'none' : '';
   }
-  $('#hide-btn').addEventListener('click', toggleHide);
-  cue.on('hide:toggle', toggleHide);
+  $('#hide-btn').addEventListener('click', () => { closeBrandMenu(); toggleHide(); });
+
+  // ---- brand menu ----
+  function openBrandMenu() {
+    $('#brand-menu').classList.remove('hidden');
+    $('#brand-btn').setAttribute('aria-expanded', 'true');
+    $('#brand-menu button').focus();
+  }
+  function closeBrandMenu() {
+    $('#brand-menu').classList.add('hidden');
+    $('#brand-btn').setAttribute('aria-expanded', 'false');
+  }
+  $('#brand-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if ($('#brand-menu').classList.contains('hidden')) openBrandMenu(); else closeBrandMenu();
+  });
+  document.addEventListener('click', (e) => { if (!e.target.closest('#brand-menu, #brand-btn')) closeBrandMenu(); });
+  $('#brand-menu').addEventListener('keydown', (e) => {
+    const items = [...$('#brand-menu').querySelectorAll('button')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); closeBrandMenu(); $('#brand-btn').focus(); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+  });
+  $('#menu-settings').addEventListener('click', () => { closeBrandMenu(); openSettings(); });
+  $('#menu-quit').addEventListener('click', () => halyard.quit());
+
+  // ---- listen / pause / stop ----
+  // Idle: one "Listen" button. Listening: the same button becomes stop, and a
+  // pause button appears. Pause keeps the capture (and its permissions) open
+  // and drops audio in main until resumed.
+  let capturePaused = false;
+  function renderCaptureControls(active) {
+    const btn = $('#stop-btn');
+    btn.querySelector('.ic').innerHTML = icon(active ? 'stop-square' : 'mic', { size: active ? 13 : 15 });
+    btn.querySelector('.tb-listen-label').textContent = active ? '' : 'Listen';
+    btn.title = active ? 'Stop listening' : 'Start listening';
+    btn.setAttribute('aria-label', btn.title);
+    $('#pause-btn').classList.toggle('hidden', !active);
+    if (!active) setPaused(false, false);
+  }
+  function setPaused(paused, tellMain = true) {
+    capturePaused = paused;
+    const b = $('#pause-btn');
+    b.querySelector('.ic').innerHTML = icon(paused ? 'play' : 'pause', { size: 13 });
+    b.title = paused ? 'Resume listening' : 'Pause listening (the call stays open)';
+    b.setAttribute('aria-pressed', String(paused));
+    b.setAttribute('aria-label', b.title);
+    document.documentElement.toggleAttribute('data-capture-paused', paused);
+    if (paused) cancelAutoAnswer();
+    if (tellMain) halyard.capturePause(paused).catch(() => {});
+  }
+  $('#pause-btn').addEventListener('click', () => setPaused(!capturePaused));
+  renderCaptureControls(false);
+  halyard.on('hide:toggle', toggleHide);
 
   // Stop = start/stop listening. Kick off system-audio capture straight from the click so
   // the user-gesture is fresh for getDisplayMedia (loopback capture needs it).
+  // One toggle at a time: starting takes a moment (screen/audio share, the
+  // audio graph), and a second click in that window used to toggle again —
+  // measured 2026-09-24 as two starts four seconds apart.
+  let captureBusy = false;
   $('#stop-btn').addEventListener('click', async () => {
+    if (captureBusy) return;
+    captureBusy = true;
+    $('#stop-btn').classList.add('busy');
+    $('#stop-btn').setAttribute('aria-busy', 'true');
+    try { await toggleCapture(); } finally {
+      captureBusy = false;
+      $('#stop-btn').classList.remove('busy');
+      $('#stop-btn').removeAttribute('aria-busy');
+    }
+  });
+  async function toggleCapture() {
     const turningOn = !$('#stop-btn').classList.contains('active');
     if (turningOn) {
       // startSystemAudio may fail (user cancels, no permission) — that's OK,
       // mic will still work and capture will toggle regardless
       try { await startSystemAudio(); } catch (_) { /* handled inside startSystemAudio */ }
     }
-    const active = await cue.captureToggle();
+    const active = await halyard.captureToggle();
     if (turningOn && !active) stopSystemAudio();
-  });
+  }
 
   // Transcript toggle removed — sidebar now auto-opens with listening
 
@@ -581,15 +707,16 @@
       // Save current input to history before clearing (for undo)
       saveToQuestionHistory(input.value);
       
-      await cue.clearTranscript();
+      await halyard.clearTranscript();
       clearMessages();
       // Also clear the floating interim bar
       if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
       // FIX #1: Use ts-list instead of non-existent transcript-list
       const list = document.getElementById('ts-list');
-      if (list) list.innerHTML = '<div class="ts-placeholder">Conversation history will appear here when listening.</div>';
+      if (list) list.innerHTML = '<div class="ts-placeholder">The conversation appears here while Halyard is listening.</div>';
       transcriptInterimEl = null;
       clearTranscriptSidebar(); // clear the history sidebar too
+      resetTranscriptCount();
       hardClearSTTFill(); // clear the input box too
       
       const undoHint = isWindows ? 'Ctrl+Z to undo' : '⌘Z to undo';
@@ -599,8 +726,14 @@
 
   // ---- capture: mic (renderer side) — uses AudioWorklet (modern, off-main-thread) ----
   let audioCtx = null, micStream = null, micWorklet = null;
+  let micStarting = null;
   async function startMic() {
-    if (micStream) return;
+    // Re-entrancy has to be refused SYNCHRONOUSLY. Checking micStream alone is
+    // not enough: it is set after an await, so concurrent callers all see null
+    // and each opens its own capture graph. Holding the in-flight promise makes
+    // a second call join the first instead of racing it.
+    if (micStream || micStarting) return micStarting;
+    micStarting = (async () => {
     try {
       micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -615,7 +748,7 @@
       // (e.g. a virtual/placeholder device, or a device that was unplugged
       // between permission grant and capture start). Fail loudly here instead
       // of silently wiring up an AudioWorklet to nothing — that produces the
-      // "cue never hears me, no error shown" symptom with no diagnostic at all.
+      // "Halyard never hears me, no error shown" symptom with no diagnostic at all.
       const [track] = micStream.getAudioTracks();
       if (!track) {
         micStream.getTracks().forEach((t) => t.stop());
@@ -623,23 +756,27 @@
         showStatus('No microphone audio track was available. Check Windows Sound settings for a working default input device, then try again.');
         return;
       }
-      cue.log('mic stream started: track=' + (track.label || '(no label — permission may be stale)') + ' muted=' + track.muted);
+      halyard.log('mic stream started: track=' + (track.label || '(no label — permission may be stale)') + ' muted=' + track.muted);
       audioCtx = new AudioContext({ sampleRate: 16000 });
 
       // Use AudioWorklet for low-latency, off-main-thread processing
       try {
         await audioCtx.audioWorklet.addModule('audio-worklet-processor.js');
         const source = audioCtx.createMediaStreamSource(micStream);
-        micWorklet = new AudioWorkletNode(audioCtx, 'cue-audio-processor');
+        micWorklet = new AudioWorkletNode(audioCtx, 'halyard-audio-processor');
         micWorklet.port.onmessage = (e) => {
-          cue.micPcm(e.data);
+          halyard.micPcm(e.data);
         };
         source.connect(micWorklet);
         // Don't connect to destination — we just capture, don't play
-        cue.log('mic AudioWorklet processor attached');
+        halyard.log('mic AudioWorklet processor attached');
+        // Same stream — never a second getUserMedia. Silero replaces the
+        // energy VAD when it loads, and main ignores its own when utterances
+        // start arriving.
+        window.__sileroVad?.start(micStream);
       } catch (workletErr) {
         // Fallback to ScriptProcessor if AudioWorklet fails (shouldn't happen in Electron 33+)
-        cue.log('AudioWorklet failed, falling back to ScriptProcessor: ' + workletErr.message);
+        halyard.log('AudioWorklet failed, falling back to ScriptProcessor: ' + workletErr.message);
         const micNode = audioCtx.createMediaStreamSource(micStream);
         const micProc = audioCtx.createScriptProcessor(4096, 1, 1);
         const sink = audioCtx.createGain(); sink.gain.value = 0;
@@ -648,14 +785,14 @@
           const f = e.inputBuffer.getChannelData(0);
           const out = new Int16Array(f.length);
           for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
-          cue.micPcm(out.buffer);
+          halyard.micPcm(out.buffer);
         };
         micWorklet = { _legacy: true, proc: micProc, node: micNode, sink };
       }
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
       const name = err && err.name;
-      cue.log('mic error: ' + name + ' — ' + message);
+      halyard.log('mic error: ' + name + ' — ' + message);
       // getUserMedia's DOMException.name is the reliable signal here — the
       // .message text varies by Chromium version and isn't meant for users.
       // Distinguishing "no device" from "denied" from "in use elsewhere"
@@ -664,16 +801,23 @@
         showStatus('No microphone was found. Plug one in, or pick a default input device in your OS sound settings, then try again.');
       } else if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
         showStatus(isWindows
-          ? 'Microphone permission was denied. Settings → Privacy & security → Microphone → allow cue, then try again.'
-          : 'Microphone permission was denied. System Settings → Privacy & Security → Microphone → allow cue, then try again.');
+          ? 'Microphone permission was denied. Settings → Privacy & security → Microphone → allow Halyard, then try again.'
+          : 'Microphone permission was denied. System Settings → Privacy & Security → Microphone → allow Halyard, then try again.');
       } else if (name === 'NotReadableError' || name === 'TrackStartError') {
         showStatus('The microphone could not be started — another application may be using it exclusively. Close other apps using the mic and try again.');
       } else {
         showStatus('Microphone capture could not be started. Check your mic permissions and try again.');
       }
+    } finally {
+      micStarting = null;
     }
+    })();
+    return micStarting;
   }
   function stopMic() {
+    // Clear the in-flight marker too, or a start that raced a stop would keep
+    // the next start from ever running.
+    micStarting = null;
     if (micWorklet) {
       if (micWorklet._legacy) {
         micWorklet.proc.disconnect(); micWorklet.proc.onaudioprocess = null;
@@ -684,11 +828,13 @@
       micWorklet = null;
     }
     if (audioCtx) { audioCtx.close(); audioCtx = null; }
+    window.__sileroVad?.stop('you');
     if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
   }
 
-  // ---- capture: system/meeting audio (getDisplayMedia loopback, in cue's process) ----
+  // ---- capture: system/meeting audio (getDisplayMedia loopback, in Halyard's process) ----
   let sysStream = null, sysCtx = null, sysWorklet = null, sysStarting = false;
+  let sysSurface = null; // 'monitor' | 'window' | 'browser' — what the user picked
   async function startSystemAudio() {
     // Called both from the stop-btn click (fresh user gesture for getDisplayMedia) and from the
     // capture:state handler. getDisplayMedia is async, so `if (sysStream) return` alone loses the
@@ -696,39 +842,62 @@
     if (sysStream || sysStarting) return;
     sysStarting = true;
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-      cue.log('system audio unavailable: getDisplayMedia not supported');
+      halyard.log('system audio unavailable: getDisplayMedia not supported');
       showStatus('Meeting audio capture is not available on this device build.');
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
 
+      // What was shared decides whether macOS sends system audio at all, so it
+      // is logged: a window share can yield a live track of pure silence.
+      const video = stream.getVideoTracks()[0];
+      sysSurface = (video && video.getSettings && video.getSettings().displaySurface) || 'unknown';
+      halyard.log(`system audio: shared ${sysSurface}, ${stream.getAudioTracks().length} audio track(s)`);
       stream.getVideoTracks().forEach((t) => t.stop()); // we only want the audio
       const tracks = stream.getAudioTracks();
       if (!tracks.length) {
-        cue.log('system audio: no loopback track on this platform');
+        halyard.log('system audio: no loopback track on this platform');
         stream.getTracks().forEach((t) => t.stop());
-        showStatus(cue.platform === 'win32'
-          ? 'No system-audio loopback track detected. Make sure "Share audio" is checked in the screen share dialog, and that your audio device is not in exclusive mode.'
-          : 'No system-audio loopback track detected. Meeting audio needs macOS 14.4+ — your screen and microphone still work.');
+        // Per platform, because the cause and the remedy differ — and a Linux
+        // user was being told to upgrade macOS.
+        showStatus(
+          halyard.platform === 'win32'
+            ? 'No system-audio loopback track detected. Make sure "Share audio" is checked in the screen share dialog, and that your audio device is not in exclusive mode.'
+            : halyard.platform === 'darwin'
+              ? 'No system-audio loopback track detected. Meeting audio needs macOS 14.4+ — your screen and microphone still work.'
+              : 'Meeting audio is not available on Linux: Chromium implements system-audio loopback on macOS and Windows only. Your screen and microphone still work.'
+        );
         return;
       }
       sysStream = stream;
+      // macOS can end the loopback on its own ("Stream was stopped by the
+      // system" — measured 2026-09-23, mid-call). Nothing noticed: the Them
+      // channel went silent, the other party's questions arrived through the
+      // microphone as the user's own words, and no one was told. Watch for it.
+      for (const track of tracks) {
+        track.addEventListener('ended', () => onSystemAudioEnded(stream), { once: true });
+      }
+      hideSystemAudioBanner();
       sysCtx = new AudioContext({ sampleRate: 16000 });
+
+      // Independent of how the PCM is captured below: Silero needs the stream,
+      // not the worklet, so the ScriptProcessor fallback is covered as well.
+      window.__sileroVad?.start(new MediaStream(tracks), 'them');
 
       // Use AudioWorklet for system audio too
       try {
         await sysCtx.audioWorklet.addModule('audio-worklet-processor.js');
         const source = sysCtx.createMediaStreamSource(new MediaStream(tracks));
-        sysWorklet = new AudioWorkletNode(sysCtx, 'cue-audio-processor');
+        sysWorklet = new AudioWorkletNode(sysCtx, 'halyard-audio-processor');
         sysWorklet.port.onmessage = (e) => {
-          cue.systemPcm(e.data);
+          halyard.systemPcm(e.data);
         };
         source.connect(sysWorklet);
-        cue.log('system audio: AudioWorklet capturing loopback');
+        halyard.log('system audio: AudioWorklet capturing loopback');
       } catch (workletErr) {
         // Fallback to ScriptProcessor
-        cue.log('system audio AudioWorklet failed, using ScriptProcessor: ' + workletErr.message);
+        halyard.log('system audio AudioWorklet failed, using ScriptProcessor: ' + workletErr.message);
         const sysNode = sysCtx.createMediaStreamSource(new MediaStream(tracks));
         const sysProc = sysCtx.createScriptProcessor(4096, 1, 1);
         const sink = sysCtx.createGain(); sink.gain.value = 0;
@@ -737,19 +906,77 @@
           const f = e.inputBuffer.getChannelData(0);
           const out = new Int16Array(f.length);
           for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
-          cue.systemPcm(out.buffer);
+          halyard.systemPcm(out.buffer);
         };
         sysWorklet = { _legacy: true, proc: sysProc, node: sysNode, sink };
       }
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
-      cue.log('system audio error: ' + message);
-      showStatus('Meeting audio could not be started. Grant screen/audio access to cue and try again.');
+      halyard.log('system audio error: ' + message);
+      showStatus('Meeting audio could not be started. Grant screen/audio access to Halyard and try again.');
     } finally {
       sysStarting = false;
     }
   }
+  /** The loopback ended without the user stopping it. */
+  function onSystemAudioEnded(stream) {
+    if (stream !== sysStream) return; // a stream we already replaced or stopped
+    halyard.log('system audio: loopback track ended by the system; meeting audio is no longer captured');
+    stopSystemAudio();
+    if ($('#stop-btn').classList.contains('active')) showSystemAudioBanner('stopped');
+  }
+
+  // Reconnecting needs getDisplayMedia, which needs a real click — so it is a
+  // button, not an automatic retry.
+  const SYS_AUDIO_MESSAGES = {
+    stopped: () => '<strong>Meeting audio stopped</strong><br>' +
+      'macOS ended the screen/audio share, so the other side is no longer being captured. ' +
+      'Until you reconnect, anything they say reaches Halyard only through your microphone, as if you said it.',
+    // Halyard picks the screen itself (main.js setDisplayMediaRequestHandler),
+    // so there is no picker choice to get wrong. Measured 2026-09-23: after
+    // macOS stopped a stream "by the system", every later stream was pure
+    // zeros — macOS still listed the permission as granted. Re-granting it is
+    // the fix, and only the user can do that.
+    stalled: (seconds) => '<strong>Meeting audio stopped arriving</strong><br>' +
+      `Nothing has come in from the other side for ${seconds || 10} seconds, although the share is still open. ` +
+      'Press Reconnect to start a fresh stream. If it keeps happening, turn Halyard off and on in <strong>Screen &amp; System Audio Recording</strong>.',
+    silent: (seconds) => '<strong>Meeting audio is silent</strong><br>' +
+      `The other side's audio is connected but has carried nothing but silence for ${seconds || 20} seconds, so their questions can't be heard or answered. ` +
+      'macOS has most likely stopped letting Halyard record system audio. In <strong>Screen &amp; System Audio Recording</strong>, turn Halyard off and on again ' +
+      '(it may be listed as <strong>Electron</strong>), then press Reconnect.',
+  };
+  function showSystemAudioBanner(kind = 'stopped', detail) {
+    let banner = document.getElementById('sys-audio-banner');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'sys-audio-banner';
+      banner.setAttribute('role', 'alert');
+      banner.innerHTML =
+        '<div class="mic-perm-text"></div>' +
+        '<div class="mic-perm-actions"><button class="reconnect">Reconnect meeting audio</button><button class="open-settings">Open Screen Recording settings</button><button class="dismiss">Dismiss</button></div>';
+      banner.querySelector('.open-settings').addEventListener('click', () =>
+        halyard.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'));
+      banner.querySelector('.reconnect').addEventListener('click', async () => {
+        hideSystemAudioBanner();
+        // A silent stream is still live; drop it before asking for a new one.
+        stopSystemAudio();
+        try { await startSystemAudio(); } catch (_) { /* startSystemAudio reports its own errors */ }
+        if (!sysStream) showSystemAudioBanner('stopped');
+      });
+      banner.querySelector('.dismiss').addEventListener('click', hideSystemAudioBanner);
+      const panelMain = document.getElementById('panel-main');
+      panelMain.insertBefore(banner, document.getElementById('action-row'));
+    }
+    banner.querySelector('.mic-perm-text').innerHTML = (SYS_AUDIO_MESSAGES[kind] || SYS_AUDIO_MESSAGES.stopped)(detail);
+    banner.querySelector('.open-settings').style.display = (kind === 'silent' || kind === 'stalled') && halyard.platform === 'darwin' ? '' : 'none';
+    banner.classList.add('show');
+  }
+  function hideSystemAudioBanner() {
+    document.getElementById('sys-audio-banner')?.classList.remove('show');
+  }
+
   function stopSystemAudio() {
+    window.__sileroVad?.stop('them');
     if (sysWorklet) {
       if (sysWorklet._legacy) {
         sysWorklet.proc.disconnect(); sysWorklet.proc.onaudioprocess = null;
@@ -796,59 +1023,207 @@
 
   // ---- transcript history sidebar (hidden by default, manual toggle) ----
   let tsSidebarInterimEl = null;
-  let sidebarOpen = false;
+
   // Track last committed row per channel — all chunks from same speaker go in one row
   const tsLastRow = { you: null, them: null };
   const tsRowTimer = { you: null, them: null };
   const TS_SENTENCE_GAP_MS = 10000; // 10s silence = new row
 
-  function showSidebar() {
-    const sidebar = document.getElementById('transcript-sidebar');
-    const historyBtn = document.getElementById('history-btn');
-    if (sidebar) sidebar.classList.remove('hidden');
-    if (historyBtn) historyBtn.classList.add('active');
-    const panelWrap = document.getElementById('panel-wrap');
-    if (panelWrap) panelWrap.classList.add('sidebar-open');
-    sidebarOpen = true;
-  }
-
-  function hideSidebar() {
-    const sidebar = document.getElementById('transcript-sidebar');
-    const historyBtn = document.getElementById('history-btn');
-    if (sidebar) sidebar.classList.add('hidden');
-    if (historyBtn) historyBtn.classList.remove('active');
-    const panelWrap = document.getElementById('panel-wrap');
-    if (panelWrap) panelWrap.classList.remove('sidebar-open');
-    sidebarOpen = false;
-  }
-
-  function toggleSidebar() {
-    if (sidebarOpen) {
-      hideSidebar();
-    } else {
-      showSidebar();
-      // FIX #7: Scroll to bottom when opening sidebar
+  // ---- panel tabs: Chat | Transcript ----------------------------------------
+  // The transcript used to live in a floating sidebar that squeezed the panel
+  // and pushed it sideways. It is now a tab in the panel; the action row and
+  // composer stay put under both views.
+  let panelTab = 'chat';
+  const PANEL_TABS = ['chat', 'transcript', 'prep'];
+  function selectTab(tab) {
+    panelTab = PANEL_TABS.includes(tab) ? tab : 'chat';
+    const onTranscript = panelTab === 'transcript';
+    $('#messages').classList.toggle('hidden', panelTab !== 'chat');
+    $('#transcript-pane').classList.toggle('hidden', !onTranscript);
+    $('#prep-pane').classList.toggle('hidden', panelTab !== 'prep');
+    for (const t of PANEL_TABS) {
+      $('#tab-' + t).classList.toggle('on', t === panelTab);
+      $('#tab-' + t).setAttribute('aria-selected', String(t === panelTab));
+    }
+    if (panelTab === 'prep') loadPrep();
+    if (onTranscript) {
+      $('#transcript-unread').classList.remove('show');
       const list = document.getElementById('ts-list');
-      if (list) {
-        requestAnimationFrame(() => {
-          list.scrollTop = list.scrollHeight;
-        });
-      }
+      requestAnimationFrame(() => { list.scrollTop = list.scrollHeight; });
     }
   }
+  // Kept under their old names: other code opens and closes "the sidebar".
+  function showSidebar() { selectTab('transcript'); }
+  function hideSidebar() { selectTab('chat'); }
+  $('#tab-chat').addEventListener('click', () => selectTab('chat'));
+  $('#tab-transcript').addEventListener('click', () => selectTab('transcript'));
+  $('#tab-prep').addEventListener('click', () => selectTab('prep'));
+  document.querySelector('.p-tabs').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const i = PANEL_TABS.indexOf(panelTab);
+      selectTab(PANEL_TABS[(i + (e.key === 'ArrowRight' ? 1 : PANEL_TABS.length - 1)) % PANEL_TABS.length]);
+      $('#tab-' + panelTab).focus();
+    }
+  });
 
-  // History button toggle
-  const historyBtn = document.getElementById('history-btn');
-  if (historyBtn) {
-    historyBtn.innerHTML = icon('message-square-text', { size: 15 });
-    historyBtn.addEventListener('click', toggleSidebar);
+  // ---- Prep tab: pre-call context and instructions, saved per mode ----------
+  // Keyed by the active mode ('general' when none), so a sales call and an
+  // investor call each keep their own material. Saved as you type.
+  let prepSaveTimer = null;
+  function prepModeId() { return typeof activeModeId === 'function' ? activeModeId() : 'general'; }
+  function prepEntry(id = prepModeId()) { return ((settings && settings.modeContext) || {})[id] || {}; }
+  function renderPrepCounts() {
+    const n = $('#prep-notes').value.length, i = $('#prep-instructions').value.length;
+    $('#prep-notes-count').textContent = n ? n.toLocaleString() + ' / 20,000' : '';
+    $('#prep-instr-count').textContent = i ? i.toLocaleString() + ' / 2,000' : '';
+  }
+  function renderPrepDot() {
+    const e = prepEntry();
+    $('#prep-filled').classList.toggle('show', !!((e.notes || '').trim() || (e.instructions || '').trim()));
+  }
+  function loadPrep() {
+    const e = prepEntry();
+    $('#prep-mode-name').textContent = $('#mode-label') ? $('#mode-label').textContent : 'General';
+    $('#prep-notes').value = e.notes || '';
+    $('#prep-instructions').value = e.instructions || '';
+    $('#prep-saved').textContent = '';
+    renderPrepCounts();
+  }
+  async function savePrep() {
+    clearTimeout(prepSaveTimer);
+    const id = prepModeId();
+    const entry = { notes: $('#prep-notes').value, instructions: $('#prep-instructions').value };
+    settings.modeContext = { ...(settings.modeContext || {}), [id]: entry };
+    renderPrepDot();
+    try { settings = await halyard.settingsSet({ modeContext: { [id]: entry } }); $('#prep-saved').textContent = 'Saved'; }
+    catch (_) { $('#prep-saved').textContent = 'Not saved'; }
+  }
+  for (const id of ['#prep-notes', '#prep-instructions']) {
+    $(id).addEventListener('input', () => {
+      renderPrepCounts();
+      $('#prep-saved').textContent = '';
+      clearTimeout(prepSaveTimer);
+      prepSaveTimer = setTimeout(savePrep, 600);
+    });
+  }
+  $('#prep-clear').addEventListener('click', async () => {
+    $('#prep-notes').value = ''; $('#prep-instructions').value = '';
+    renderPrepCounts();
+    await savePrep();
+  });
+  $('#prep-run').addEventListener('click', async () => {
+    await savePrep();
+    selectTab('chat');
+    runMode('prep', '');
+  });
+  // A new final turn: count it, and flag it if the Transcript tab isn't open.
+  let transcriptTurns = 0;
+  function noteTranscriptTurn() {
+    transcriptTurns += 1;
+    $('#transcript-count').textContent = String(transcriptTurns);
+    if (panelTab !== 'transcript') $('#transcript-unread').classList.add('show');
+  }
+  function resetTranscriptCount() {
+    transcriptTurns = 0;
+    $('#transcript-count').textContent = '';
+    $('#transcript-unread').classList.remove('show');
   }
 
-  // Close sidebar button
-  const closeSidebarBtn = document.getElementById('close-sidebar-btn');
-  if (closeSidebarBtn) {
-    closeSidebarBtn.addEventListener('click', hideSidebar);
+  // ---- call mode (panel header) ---------------------------------------------
+  // A mode is a skill (src/skills.js, skills/*/SKILL.md): General = none on.
+  // Picking one here is the same setting as the checkboxes in Settings → Style,
+  // and takes effect on the next answer, so it can change mid-call.
+  const MODE_ICONS = { general: 'message-circle', interview: 'briefcase', 'sales-call': 'handshake', 'founder-investor-call': 'rocket', 'vc-investor-call': 'trending-up' };
+  let modeList = [];
+  function activeModeId() {
+    const on = (settings && settings.skills) || {};
+    const hit = modeList.find((m) => on[m.id] === true);
+    return hit ? hit.id : 'general';
   }
+  function renderModePill() {
+    const id = activeModeId();
+    const mode = modeList.find((m) => m.id === id);
+    $('#mode-label').textContent = mode ? mode.mode : 'General';
+    $('#mode-btn .ic').innerHTML = icon(MODE_ICONS[id] || 'sparkles', { size: 14 });
+    $('#mode-btn').classList.toggle('on', id !== 'general');
+  }
+  async function loadModes() {
+    try { modeList = (await halyard.skillsList()).skills || []; } catch (_) { modeList = []; }
+    renderModePill();
+    renderPrepDot();
+  }
+  function renderModeMenu() {
+    const menu = $('#mode-menu');
+    menu.textContent = '';
+    const current = activeModeId();
+    const items = [{ id: 'general', mode: 'General', description: 'Any conversation · no personal documents' }, ...modeList];
+    for (const m of items) {
+      const b = document.createElement('button');
+      b.setAttribute('role', 'menuitemradio');
+      b.setAttribute('aria-checked', String(m.id === current));
+      b.dataset.modeId = m.id;
+      b.title = m.description || '';
+      b.innerHTML = `<span class="ic">${icon(MODE_ICONS[m.id] || 'sparkles', { size: 15 })}</span><span class="tb-menu-label"></span><span class="mode-check">${m.id === current ? icon('check', { size: 14 }) : ''}</span>`;
+      b.querySelector('.tb-menu-label').textContent = m.mode;
+      b.addEventListener('click', () => { closeModeMenu(); void selectMode(m.id); });
+      menu.appendChild(b);
+    }
+  }
+  async function selectMode(id) {
+    const skills = {};
+    for (const m of modeList) skills[m.id] = m.id === id;
+    settings.skills = { ...(settings.skills || {}), ...skills };
+    renderModePill();
+    applyArchivedFeatures();
+    try { settings = await halyard.settingsSet({ skills: settings.skills }); } catch (_) { /* local state stands */ }
+    showToast('Mode: ' + $('#mode-label').textContent, 1800);
+    renderPrepDot();
+    if (panelTab === 'prep') loadPrep();
+  }
+  function openModeMenu() {
+    renderModeMenu();
+    $('#mode-menu').classList.remove('hidden');
+    $('#mode-btn').setAttribute('aria-expanded', 'true');
+    ($('#mode-menu [aria-checked="true"]') || $('#mode-menu button')).focus();
+  }
+  function closeModeMenu() {
+    $('#mode-menu').classList.add('hidden');
+    $('#mode-btn').setAttribute('aria-expanded', 'false');
+  }
+  $('#mode-btn .chev').innerHTML = icon('chevron-down', { size: 13 });
+  $('#mode-btn').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (!$('#mode-menu').classList.contains('hidden')) { closeModeMenu(); return; }
+    await loadModes();
+    openModeMenu();
+  });
+  document.addEventListener('click', (e) => { if (!e.target.closest('#mode-menu, #mode-btn')) closeModeMenu(); });
+  $('#mode-menu').addEventListener('keydown', (e) => {
+    const items = [...$('#mode-menu').querySelectorAll('button')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); closeModeMenu(); $('#mode-btn').focus(); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+  });
+
+  // ---- "Use Screen" chip ------------------------------------------------------
+  // Whether a typed question carries a screenshot. Assist and the coding solver
+  // always look at the screen; this is only for what you type.
+  function renderScreenChip() {
+    const on = !(settings && settings.useScreen === false);
+    const chip = $('#screen-toggle');
+    chip.classList.toggle('on', on);
+    chip.setAttribute('aria-pressed', String(on));
+    chip.title = on ? 'Typed questions include a screenshot · click to stop' : 'Typed questions do not include your screen · click to include it';
+  }
+  $('#screen-toggle .ic').innerHTML = icon('monitor', { size: 14 });
+  $('#screen-toggle').addEventListener('click', async () => {
+    const on = !(settings && settings.useScreen === false);
+    settings.useScreen = !on;
+    renderScreenChip();
+    try { settings = await halyard.settingsSet({ useScreen: settings.useScreen }); } catch (_) { /* keep the local state */ }
+  });
 
   function appendTranscriptHistoryTurn(channel, text, isInterim) {
     const list = document.getElementById('ts-list');
@@ -920,14 +1295,15 @@
 
   function clearTranscriptSidebar() {
     const list = document.getElementById('ts-list');
-    if (list) list.innerHTML = '<div class="ts-placeholder">Conversation history will appear here when listening.</div>';
+    if (list) list.innerHTML = '<div class="ts-placeholder">The conversation appears here while Halyard is listening.</div>';
     tsSidebarInterimEl = null;
     tsLastRow.you = null; tsLastRow.them = null;
     clearTimeout(tsRowTimer.you); clearTimeout(tsRowTimer.them);
   }
 
   // ---- events from main --------------------------------------------------
-  cue.on('capture:state', ({ active, streaming, mode }) => {
+  halyard.on('capture:state', ({ active, streaming, mode }) => {
+    renderCaptureControls(active);
     setLiveDotState(active ? 'idle' : 'off');
     $('#stop-btn').classList.toggle('active', active);
     // FIX #4: Add .listening class to composer when capture is active
@@ -946,6 +1322,7 @@
     } else {
       stopMic();
       stopSystemAudio();
+      hideSystemAudioBanner();
       // FIX #2: Clear interim element when capture stops
       if (interimEl) {
         interimEl.textContent = '';
@@ -954,7 +1331,13 @@
       // Don't auto-close sidebar — let user keep it open if they want
     }
     updateSttStatus({ active, streaming });
-    if (active) { startMic(); } else { stopMic(); stopSystemAudio(); }
+    // The duplicate `if (active) { startMic(); } ...` that stood here was the
+    // whole doubled-audio bug: startMic ran twice per activation, and its
+    // `if (micStream) return` guard could not stop it, because micStream is
+    // only assigned after `await getUserMedia` — both calls passed the guard
+    // in the same tick. Two mic streams, two AudioContexts, two worklets,
+    // every PCM frame delivered twice. Measured at 7.81 frames/sec against an
+    // expected 3.91.
     if (active && mode === 'local') {
       sttState = 'local';
       const label = document.getElementById('stt-status');
@@ -1002,7 +1385,7 @@
     }
   }
   
-  cue.on('stt:interim', ({ channel, text }) => {
+  halyard.on('stt:interim', ({ channel, text }) => {
     setLiveDotState('transcribing');
     const el = getOrCreateInterimEl();
     const label = channel === 'them' ? 'Them' : 'You';
@@ -1015,7 +1398,7 @@
       showInterimInInput(text);
     }
   });
-  cue.on('stt:final', ({ channel, text }) => {
+  halyard.on('stt:final', ({ channel, text }) => {
     setLiveDotState('idle');
     // Clear interim when we get a final
     if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
@@ -1023,8 +1406,8 @@
     clearInputInterim(); // FIX #12: Clear interim text from input area
     // sidebar: the final turn is added via the 'transcript' event below
   });
-  cue.on('stt:status', ({ channel, status, provider }) => {
-    cue.log(`[stt] ${provider || channel || 'unknown'} ${status}`);
+  halyard.on('stt:status', ({ channel, status, provider }) => {
+    halyard.log(`[stt] ${provider || channel || 'unknown'} ${status}`);
     if (provider === 'local') {
       const label = document.getElementById('stt-status');
       const localLabels = {
@@ -1053,10 +1436,18 @@
       if (label) { label.textContent = sttState; label.className = 'stt-status stt-streaming'; }
     }
   });
-  cue.on('vad:state', ({ channel, speaking }) => {
+  halyard.on('sysaudio:silent', ({ seconds, kind }) => {
+    halyard.log(`system audio: ${kind || 'silent'} stream reported (${seconds}s, shared ${sysSurface || 'unknown'})`);
+    if ($('#stop-btn').classList.contains('active')) showSystemAudioBanner(kind === 'stalled' ? 'stalled' : 'silent', seconds);
+  });
+  halyard.on('vad:state', ({ channel, speaking }) => {
+    // They kept talking: the question is not finished yet. The next transcript
+    // line re-arms the timer.
+    if (channel === 'them' && speaking && autoAnswerOn()) clearTimeout(questionFinalizeTimer);
     setLiveDotState(speaking ? 'speaking' : 'idle');
   });
-  cue.on('llm:start', ({ userBubble, small, category }) => {
+  halyard.on('llm:start', ({ userBubble, small, category }) => {
+    holdReading();
     responseCount++;
     if (responseCount > MAX_RESPONSES) {
       const oldest = messages.querySelector('.response-group');
@@ -1095,30 +1486,38 @@
     });
     setBusy(true);
   });
-  cue.on('llm:token', ({ text }) => appendToken(text));
-  cue.on('llm:done', () => { finalizeAi(); setBusy(false); });
-  cue.on('llm:error', ({ message }) => {
+  halyard.on('llm:token', ({ text }) => appendToken(text));
+  halyard.on('llm:done', () => {
+    releaseReadingLater();
+    finalizeAi(); setBusy(false);
+    if (autoAnswerPending && autoAnswerOn()) autoAnswer();
+  });
+  halyard.on('llm:error', ({ message }) => {
+    releaseReadingLater();
     if (!aiEl) startAi(true);
     aiEl.dataset.raw = message; finalizeAi(); setBusy(false);
   });
-  cue.on('transcript', ({ channel, text }) => {
+  halyard.on('transcript', ({ channel, text }) => {
     if (!text || text.trim().length < 2 || /^[?!.,;:\-…]+$/.test(text.trim())) return;
     appendTranscriptHistoryTurn(channel, text, false);
+    noteTranscriptTurn();
     // Auto-fill the input box with Them (interviewer) speech
     if (channel === 'them') {
       cancelSoftClear(); // Interviewer is speaking, cancel any pending clear
       autoFillInputFromSTT(text);
     } else {
-      // User spoke — soft clear (don't immediately wipe, wait to see if they're really answering)
+      // User spoke — they are answering on their own; don't talk over them.
+      cancelAutoAnswer();
+      // Soft clear (don't immediately wipe, wait to see if they're really answering)
       softClearSTTFill();
     }
   });
   let statusTimer = null;
   function showStatus(message) {
-    let el = document.getElementById('cue-status');
+    let el = document.getElementById('halyard-status');
     if (!el) {
       el = document.createElement('div');
-      el.id = 'cue-status';
+      el.id = 'halyard-status';
       // Insert into panel-main before the action row
       const panelMain = document.getElementById('panel-main');
       const actionRow = document.getElementById('action-row');
@@ -1135,8 +1534,8 @@
     clearTimeout(statusTimer);
     statusTimer = setTimeout(() => el.classList.remove('show'), 11000);
   }
-  cue.on('status', ({ message }) => {
-    cue.log('[status] ' + message);
+  halyard.on('status', ({ message }) => {
+    halyard.log('[status] ' + message);
     showStatus(message);
     if (sttState !== 'disconnected') {
       const lower = message.toLowerCase();
@@ -1164,6 +1563,22 @@
   }
   const aiRulesEl = document.getElementById('ai-rules');
   if (aiRulesEl) aiRulesEl.addEventListener('input', updateAiRulesCounter);
+  // Archived UI stays hidden (CSS) unless its flag is explicitly false, or the
+  // skill that uses it is on: the interview skill needs the Profile, Interview
+  // Prep and Q&A tabs to edit what it sends.
+  function isArchived(name) {
+    if (name === 'interviewPrep' && settings && settings.skills && settings.skills.interview === true) return false;
+    const a = settings && settings.archivedFeatures;
+    return !(a && a[name] === false);
+  }
+  function applyArchivedFeatures() {
+    const hidden = isArchived('interviewPrep');
+    document.querySelectorAll('[data-archive-group="interview-prep"]').forEach((el) => el.toggleAttribute('data-archived', hidden));
+    // A hidden tab must not stay selected.
+    const current = document.querySelector('.s-tab.on');
+    if (hidden && current && current.hasAttribute('data-archived')) document.querySelector('.s-tab[data-tab="keys"]')?.click();
+  }
+
   function updatePrepStatus() {
     if (!settings) return;
     const fields = {
@@ -1201,14 +1616,14 @@
     banner.innerHTML =
       '<div class="mic-perm-text">' +
         '<strong>🎙️ Microphone access required</strong><br>' +
-        'cue needs microphone permission to hear you during calls. Grant access in System Settings, then restart cue.' +
+        'Halyard needs microphone permission to hear you during calls. Grant access in System Settings, then restart Halyard.' +
       '</div>' +
       '<div class="mic-perm-actions"></div>';
     const actions = banner.querySelector('.mic-perm-actions');
-    if (cue.platform === 'darwin') {
+    if (halyard.platform === 'darwin') {
       const openBtn = document.createElement('button');
       openBtn.textContent = 'Open Microphone Settings';
-      openBtn.addEventListener('click', () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'));
+      openBtn.addEventListener('click', () => halyard.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'));
       actions.appendChild(openBtn);
     }
     const dismissBtn = document.createElement('button');
@@ -1216,8 +1631,10 @@
     dismissBtn.className = 'dismiss';
     dismissBtn.addEventListener('click', () => banner.classList.remove('show'));
     actions.appendChild(dismissBtn);
-    const panel = document.getElementById('panel');
-    panel.insertBefore(banner, document.getElementById('action-row'));
+    // #action-row lives in #panel-main, not directly in #panel: inserting into
+    // #panel before it threw NotFoundError, so this banner never appeared.
+    const panelMain = document.getElementById('panel-main');
+    panelMain.insertBefore(banner, document.getElementById('action-row'));
   }
 
   // ---- settings ----------------------------------------------------------
@@ -1250,6 +1667,53 @@
   }
   $('#more-btn').addEventListener('click', openSettings);
   $('#s-close').addEventListener('click', () => { void closeSettings(); });
+  // ---- skills (Settings → Style) -----------------------------------------
+  // Built from whatever skill files main found, re-read each time Settings
+  // opens so an edited SKILL.md shows up without a restart. One skill at most:
+  // their prompts would compete for the same actions.
+  const SKILL_SOURCE_LABEL = { app: 'app', user: 'your folder', 'built-in': 'built-in' };
+  async function renderSkills() {
+    const list = $('#skills-list');
+    let result = { skills: [], errors: [] };
+    try { result = await halyard.skillsList(); } catch (e) { result.errors = [String(e && e.message || e)]; }
+    list.textContent = '';
+    for (const skill of result.skills) {
+      const label = document.createElement('label');
+      label.className = 's-skill';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.dataset.skillId = skill.id;
+      box.checked = !!(settings.skills && settings.skills[skill.id] === true);
+      const text = document.createElement('span');
+      const strong = document.createElement('strong');
+      strong.textContent = skill.title;
+      const src = document.createElement('span');
+      src.className = 's-skill-src';
+      src.textContent = SKILL_SOURCE_LABEL[skill.source] || skill.source;
+      text.append(strong, src, document.createTextNode(' — ' + skill.description));
+      label.append(box, text);
+      list.appendChild(label);
+      box.addEventListener('change', () => {
+        if (box.checked) list.querySelectorAll('input[data-skill-id]').forEach((other) => { if (other !== box) other.checked = false; });
+        // Show or hide the interview tabs immediately; saved with the rest on Done.
+        settings.skills = readSkillToggles();
+        applyArchivedFeatures();
+      });
+    }
+    $('#skills-errors').textContent = result.errors.length ? 'Not loaded:\n' + result.errors.join('\n') : '';
+  }
+  function readSkillToggles() {
+    const out = {};
+    document.querySelectorAll('#skills-list input[data-skill-id]').forEach((box) => { out[box.dataset.skillId] = box.checked; });
+    // Keep flags for skills not listed right now (e.g. a file removed mid-session).
+    return { ...(settings.skills || {}), ...out };
+  }
+  $('#skills-open-folder').addEventListener('click', () => { halyard.skillsOpenFolder(); });
+  // Live preview while dragging; saved with the rest on Done.
+  $('#glass-density').addEventListener('input', (e) => {
+    $('#glass-density-value').textContent = e.target.value;
+    applyGlassDensity(e.target.value);
+  });
   scrim.addEventListener('click', (e) => { if (e.target === scrim) void closeSettings(); });
 
   // Tab switching
@@ -1308,19 +1772,23 @@
     $('#work-style').value = settings.workStyle || '';
     // Style tab
     $('#ai-rules').value = settings.aiRules || '';
+    renderSkills();
+    $('#auto-answer').checked = settings.autoAnswer !== false;
+    $('#glass-density').value = settings.glassDensity ?? 50;
+    $('#glass-density-value').textContent = String(settings.glassDensity ?? 50);
     updateAiRulesCounter();
     // Q&A tab
     $('#salary-target').value = settings.salaryTarget || '';
     $('#questions-to-ask').value = settings.questionsToAsk || '';
   }
 
-  // Whoever cue has been told it may answer questions for. Empty is the normal
+  // Whoever Halyard has been told it may answer questions for. Empty is the normal
   // state — nothing appears here until something has asked and been allowed.
   async function fillAppLinkCallers() {
     const host = $('#applink-callers');
-    if (!host || !cue.appLinkState) return;
+    if (!host || !halyard.appLinkState) return;
     let state;
-    try { state = await cue.appLinkState(); } catch (_) { return; }
+    try { state = await halyard.appLinkState(); } catch (_) { return; }
     const callers = Object.entries((state && state.callers) || {});
     if (!callers.length) {
       host.innerHTML = '<div class="s-caller-empty">Nothing has asked yet.</div>';
@@ -1342,7 +1810,7 @@
       button.type = 'button';
       button.textContent = 'Forget';
       button.addEventListener('click', async () => {
-        await cue.appLinkRevoke(id);
+        await halyard.appLinkRevoke(id);
         fillAppLinkCallers();
       });
       row.append(label, button);
@@ -1352,7 +1820,7 @@
 
   const uploadResumeBtn = document.getElementById('upload-resume-btn');
   if (uploadResumeBtn) uploadResumeBtn.addEventListener('click', async () => {
-    const res = await cue.pickProfileDocument();
+    const res = await halyard.pickProfileDocument();
     if (!res || res.canceled) return;
     if (res.error) { showStatus('Resume import failed: ' + res.error); return; }
     $('#resume-text').value = res.text || '';
@@ -1360,7 +1828,7 @@
   });
   const uploadJdBtn = document.getElementById('upload-jd-btn');
   if (uploadJdBtn) uploadJdBtn.addEventListener('click', async () => {
-    const res = await cue.pickProfileDocument();
+    const res = await halyard.pickProfileDocument();
     if (!res || res.canceled) return;
     if (res.error) { showStatus('Job description import failed: ' + res.error); return; }
     $('#job-description').value = res.text || '';
@@ -1376,7 +1844,7 @@
     const selectedSttProvider = settings.sttProvider || 'auto';
     const automaticStt = k.deepgram ? 'Deepgram (streaming)' : (k.openai ? 'OpenAI Realtime' : (k.groq ? 'Groq Whisper' : (k.gemini ? 'Gemini (batch)' : 'none')));
     const stt = selectedSttProvider === 'auto' ? automaticStt : selectedSttProvider;
-    const ready = [
+    const ready = isArchived('interviewPrep') ? [] : [
       settings.resumeText ? '✓ resume' : null,
       settings.jobDescription ? '✓ JD' : null,
       settings.starStories ? '✓ stories' : null,
@@ -1451,7 +1919,7 @@
     const status = $('#whisper-status');
     try {
       const previousSelection = $('#whisper-model').value || settings.localWhisper?.modelId || 'base.en';
-      whisperOverview = await cue.whisperModels();
+      whisperOverview = await halyard.whisperModels();
       const runtimeBadge = $('#whisper-runtime-status');
       runtimeBadge.classList.toggle('ready', whisperOverview.runtime.available);
       runtimeBadge.classList.toggle('error', !whisperOverview.runtime.available);
@@ -1494,7 +1962,7 @@
     renderWhisperModelState();
     $('#whisper-status').textContent = `Downloading ${model.id}. You can cancel and resume later.`;
     try {
-      await cue.whisperModelDownload(model.id);
+      await halyard.whisperModelDownload(model.id);
       $('#whisper-status').textContent = `${model.id} downloaded and verified.`;
     } catch (error) {
       $('#whisper-status').textContent = error.message.includes('cancelled')
@@ -1507,7 +1975,7 @@
 
   $('#whisper-cancel').addEventListener('click', async () => {
     const model = getSelectedWhisperModel();
-    if (model) await cue.whisperModelCancel(model.id);
+    if (model) await halyard.whisperModelCancel(model.id);
   });
 
   $('#whisper-import').addEventListener('click', async () => {
@@ -1515,7 +1983,7 @@
     if (!model) return;
     $('#whisper-status').textContent = `Verifying imported ${model.id}…`;
     try {
-      const result = await cue.whisperModelImport(model.id);
+      const result = await halyard.whisperModelImport(model.id);
       $('#whisper-status').textContent = result.cancelled ? 'Import cancelled.' : `${model.id} imported and verified.`;
     } catch (error) {
       $('#whisper-status').textContent = `Import failed: ${error.message}`;
@@ -1528,7 +1996,7 @@
     const model = getSelectedWhisperModel();
     if (!model || !window.confirm(`Delete the ${model.id} model (${formatBytes(model.bytes)}) from this computer?`)) return;
     try {
-      await cue.whisperModelDelete(model.id);
+      await halyard.whisperModelDelete(model.id);
       $('#whisper-status').textContent = `${model.id} deleted.`;
     } catch (error) {
       $('#whisper-status').textContent = `Delete failed: ${error.message}`;
@@ -1537,7 +2005,7 @@
     }
   });
 
-  cue.on('whisper:download-progress', (progress) => {
+  halyard.on('whisper:download-progress', (progress) => {
     if (!whisperOverview) return;
     const model = whisperOverview.models.find((candidate) => candidate.id === progress.modelId);
     if (!model) return;
@@ -1550,7 +2018,7 @@
       $('#whisper-model-detail').textContent = `${formatBytes(progress.receivedBytes)} of ${formatBytes(progress.totalBytes)}`;
     }
   });
-  cue.on('whisper:models-changed', () => refreshWhisperModels());
+  halyard.on('whisper:models-changed', () => refreshWhisperModels());
 
   async function saveSettings() {
     // Keys
@@ -1584,12 +2052,16 @@
     settings.workStyle = $('#work-style').value.trim();
     // Style tab
     settings.aiRules = $('#ai-rules').value.trim();
-    // Q&A
+    settings.skills = readSkillToggles();
+    settings.autoAnswer = $('#auto-answer').checked;
+    settings.glassDensity = applyGlassDensity($('#glass-density').value);
     settings.salaryTarget = $('#salary-target').value.trim();
     settings.questionsToAsk = $('#questions-to-ask').value.trim();
     try {
-      settings = await cue.settingsSet(settings);
+      settings = await halyard.settingsSet(settings);
       $('#s-status').textContent = statusText();
+      applyArchivedFeatures();
+      renderModePill();
       updatePrepStatus();
       updateSmartTooltip();
       return true;
@@ -1602,33 +2074,32 @@
   }
 
   // ---- example conversation (matches the reference screenshot) ------------
-  function showExample() {
-    clearMessages();
-    addUserBubble('What should I say?');
-    const ai = document.createElement('div');
-    ai.className = 'ai-text';
-    ai.textContent = '“A discounted cash flow model values a company by projecting future free cash flows and discounting them to present value using the weighted average cost of capital.”';
-    messages.appendChild(ai);
-  }
-
   // ---- global keys -------------------------------------------------------
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !scrim.classList.contains('hidden')) closeSettings();
     if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); openSettings(); }
+    // ⌘⇧A / Ctrl+Shift+A — force an answer now: the question in the box if
+    // there is one, otherwise "What should I say?". The Send tooltip has
+    // promised this shortcut for a while; nothing implemented it.
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      if (input.value.trim()) send(); else runMode('say', '');
+    }
   });
 
   // ---- click-through: only the UI blocks the mouse; empty gaps pass to your screen ----
   let ignoring = null;
-  function setIgnore(v) { if (v !== ignoring) { ignoring = v; cue.setIgnoreMouse(v); } }
+  function setIgnore(v) { if (v !== ignoring) { ignoring = v; halyard.setIgnoreMouse(v); } }
   document.addEventListener('mousemove', (e) => {
     const el = document.elementFromPoint(e.clientX, e.clientY);
-    const overUI = !!(el && el.closest && el.closest('#toolbar, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim'));
+    const overUI = !!(el && el.closest && el.closest('#toolbar, #panel-wrap, #settings-scrim, #onboard-scrim, #consent-scrim'));
     setIgnore(!overUI);
+    if (overUI !== glassPointerOver) { glassPointerOver = overUI; updateGlassState(); }
   });
   setIgnore(true); // start fully click-through; hovering the panel re-enables it
 
   // ---- assistant access request ------------------------------------------
-  // Shown here rather than as a native dialog because cue hides its dock icon:
+  // Shown here rather than as a native dialog because Halyard hides its dock icon:
   // an OS panel from an accessory app never comes forward and cannot be
   // clicked. Note the scrim is registered in the click-through selector above
   // and in styles.css — without both, this window stays transparent to the
@@ -1638,12 +2109,12 @@
 
   function answerConsent(allowed) {
     if (!pendingConsentId) return;
-    cue.appLinkConsentRespond(pendingConsentId, allowed);
+    halyard.appLinkConsentRespond(pendingConsentId, allowed);
     pendingConsentId = null;
     consentScrim.classList.add('hidden');
   }
 
-  cue.on('applink:consent-request', (request) => {
+  halyard.on('applink:consent-request', (request) => {
     pendingConsentId = request.id;
     $('#cs-title').textContent = request.message;
     $('#cs-body').textContent = request.detail;
@@ -1667,36 +2138,36 @@
   // ---- onboarding / first-run tutorial -----------------------------------
   const obScrim = $('#onboard-scrim');
   const permissionHelp = isWindows
-    ? 'cue needs permission to see and hear. Open Windows Privacy & security settings, allow <strong>Microphone</strong> and <strong>Screen recording</strong> for cue, then come back here.'
-    : 'cue needs two macOS permissions. Click each button, turn <strong>cue</strong> ON in the window that opens, then come back here.';
+    ? 'Halyard needs permission to see and hear. Open Windows Privacy & security settings, allow <strong>Microphone</strong> and <strong>Screen recording</strong> for Halyard, then come back here.'
+    : 'Halyard needs two macOS permissions. Click each button, turn <strong>Halyard</strong> ON in the window that opens, then come back here.';
   const permissionButtons = isWindows
     ? [
-        { label: 'Open Microphone settings', action: () => cue.openPane('ms-settings:privacy-microphone') },
-        { label: 'Open Screen recording settings', action: () => cue.openPane('ms-settings:privacy-screenrecorder') }
+        { label: 'Open Microphone settings', action: () => halyard.openPane('ms-settings:privacy-microphone') },
+        { label: 'Open Screen recording settings', action: () => halyard.openPane('ms-settings:privacy-screenrecorder') }
       ]
     : [
-        { label: 'Open Microphone settings', action: () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone') },
-        { label: 'Open Screen Recording settings', action: () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture') }
+        { label: 'Open Microphone settings', action: () => halyard.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone') },
+        { label: 'Open Screen Recording settings', action: () => halyard.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture') }
       ];
   const assistShortcut = isWindows ? '<span class="kbd">Ctrl</span> <span class="kbd">↵</span>' : '<span class="kbd">⌘</span> <span class="kbd">↵</span>';
-  const solveShortcut = isWindows ? '<span class="kbd">Ctrl</span> <span class="kbd">H</span>' : '<span class="kbd">⌘</span> <span class="kbd">H</span>';
+  const solveShortcut = isWindows ? '<span class="kbd">Ctrl</span> <span class="kbd">⇧</span> <span class="kbd">H</span>' : '<span class="kbd">⌘</span> <span class="kbd">⇧</span> <span class="kbd">H</span>';
   const quitShortcut = isWindows ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">X</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">X</span>';
   const OB_STEPS = [
     {
       icon: '👋',
-      title: 'Welcome to cue',
-      body: 'cue is a private AI copilot that floats over your screen. It can <strong>see your screen</strong>, <strong>hear your meetings</strong>, and help you answer questions or solve coding problems — while staying hidden from most screen shares.<br><br>This quick guide gets you running in about a minute.'
+      title: 'Welcome to Halyard',
+      body: 'Halyard is a private AI copilot that floats over your screen. It can <strong>see your screen</strong>, <strong>hear your meetings</strong>, and help you answer questions or solve coding problems — while staying hidden from most screen shares.<br><br>This quick guide gets you running in about a minute.'
     },
     {
       icon: '🔐',
-      title: 'Allow cue to see & hear',
+      title: 'Allow Halyard to see & hear',
       body: permissionHelp + '<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — to see your screen and hear meeting audio</li></ul>',
       buttons: permissionButtons
     },
     {
       icon: '🔑',
       title: 'Connect an AI provider',
-      body: 'cue uses <strong>your own</strong> API key. Pick a provider to jump straight to Settings with its key field ready.<br><br><strong>Tip:</strong> for the <em>best</em> real-time listening, also add a <span class="hl">Deepgram</span> key (lowest-latency streaming). An OpenAI or Gemini key covers transcription too.',
+      body: 'Halyard uses <strong>your own</strong> API key. Pick a provider to jump straight to Settings with its key field ready.<br><br><strong>Tip:</strong> for the <em>best</em> real-time listening, also add a <span class="hl">Deepgram</span> key (lowest-latency streaming). An OpenAI or Gemini key covers transcription too.',
       render: (bodyEl) => {
         // Interactive provider picker. Each card selects that provider and opens
         // Settings focused on its key field, so onboarding leads straight into
@@ -1732,12 +2203,12 @@
     {
       icon: '🫥',
       title: 'Stay hidden in Zoom',
-      body: 'cue is hidden from most screen shares automatically (Google Meet, Teams, QuickTime — nothing to do). <strong>Zoom needs one setting:</strong><br><br>Zoom → <span class="hl">Settings</span> → <span class="hl">Share Screen</span> → <span class="hl">Advanced</span> → <strong>Screen capture mode</strong> → choose <strong>“Advanced capture with window filtering.”</strong><br><br>Avoid “<strong>without</strong> window filtering” — that mode reveals cue.'
+      body: 'Halyard is hidden from most screen shares automatically (Google Meet, Teams, QuickTime — nothing to do). <strong>Zoom needs one setting:</strong><br><br>Zoom → <span class="hl">Settings</span> → <span class="hl">Share Screen</span> → <span class="hl">Advanced</span> → <strong>Screen capture mode</strong> → choose <strong>“Advanced capture with window filtering.”</strong><br><br>Avoid “<strong>without</strong> window filtering” — that mode reveals Halyard.'
     },
     {
       icon: '✨',
       title: 'You’re all set',
-      body: 'How to use cue:<ul><li>' + assistShortcut + ' — <strong>Assist</strong> with whatever\'s on screen or being said</li><li>' + solveShortcut + ' — solve a coding problem on screen</li><li>Click <strong>▢</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>cue logo</strong>. Quit with ' + quitShortcut + '.'
+      body: 'How to use Halyard:<ul><li>' + assistShortcut + ' — <strong>Assist</strong> with whatever\'s on screen or being said</li><li>' + solveShortcut + ' — solve a coding problem on screen</li><li>Click <strong>▢</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>Halyard logo</strong>. Quit with ' + quitShortcut + '.'
     }
   ];
   let obIndex = 0;
@@ -1758,17 +2229,20 @@
   function showOnboard() { obIndex = 0; renderOnboard(); obScrim.classList.remove('hidden'); setIgnore(false); }
   async function finishOnboard() {
     obScrim.classList.add('hidden');
-    if (settings && !settings.onboarded) { settings.onboarded = true; await cue.settingsSet({ onboarded: true }); }
+    if (settings && !settings.onboarded) { settings.onboarded = true; await halyard.settingsSet({ onboarded: true }); }
   }
   $('#ob-next').addEventListener('click', () => { if (obIndex === OB_STEPS.length - 1) finishOnboard(); else { obIndex++; renderOnboard(); } });
   $('#ob-back').addEventListener('click', () => { if (obIndex > 0) { obIndex--; renderOnboard(); } });
   $('#ob-skip').addEventListener('click', finishOnboard);
-  $('#logo-btn').addEventListener('click', showOnboard);
+  $('#menu-guide').addEventListener('click', () => { closeBrandMenu(); showOnboard(); });
 
   // ---- boot --------------------------------------------------------------
   (async function boot() {
-    settings = await cue.settingsGet();
-    const platformInfo = await cue.platformInfo();
+    settings = await halyard.settingsGet();
+    applyGlassDensity(settings.glassDensity ?? 50);
+    renderScreenChip();
+    void loadModes();
+    const platformInfo = await halyard.platformInfo();
 
     // R4: shortcut hints
     const sayHintEl = document.getElementById('say-shortcut-hint');
@@ -1776,7 +2250,8 @@
     if (sayHintEl) sayHintEl.textContent = isWindows ? 'Ctrl+Shift+↵' : '⌘⇧↵';
     if (assistHintEl) assistHintEl.textContent = isWindows ? 'Ctrl+↵' : '⌘↵';
 
-    // R5: prep status
+    // R5: prep status (archived UI, see applyArchivedFeatures)
+    applyArchivedFeatures();
     updatePrepStatus();
     // R6: smart tooltip
     updateSmartTooltip();
@@ -1788,11 +2263,10 @@
       // Windows 10: update the onboarding screen recording button to be more helpful
       const ob = OB_STEPS[1];
       ob.buttons = ob.buttons.filter((b) => !b.label.toLowerCase().includes('screen'));
-      ob.body = 'cue needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow cue.<br><br><strong>Screen capture works automatically on Windows 10</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — works automatically on Windows 10</li></ul>';
+      ob.body = 'Halyard needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow Halyard.<br><br><strong>Screen capture works automatically on Windows 10</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — works automatically on Windows 10</li></ul>';
     }
 
     smartBtn.classList.toggle('on', !!settings.smart);
-    showExample();
     syncPlaceholder();
     updateHistoryBadge(); // FIX #3: Initialize badge on boot
     updateSendButtonState(); // Initialize send button state
@@ -1802,9 +2276,10 @@
       placeholder.innerHTML = 'Ask about your screen or conversation, or <span class="keycap">Ctrl</span><span class="keycap">⏎</span> for Assist';
     }
 
-    const st = await cue.captureState();
+    const st = await halyard.captureState();
     $('#live-dot').classList.toggle('off', !st.active);
     $('#stop-btn').classList.toggle('active', st.active);
+    renderCaptureControls(st.active);
     if (!settings.onboarded) showOnboard();
   })();
 })();

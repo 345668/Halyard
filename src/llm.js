@@ -17,7 +17,7 @@ const DEFAULT_MODELS = {
   ollama: 'llama3.2',
   groq: 'llama-3.1-8b-instant',
   minimax: 'MiniMax-M2.7',
-  qwen: 'qwen-vl-plus',
+  qwen: 'qwen-flash',
   azure: 'gpt-4o-mini'
 };
 
@@ -83,7 +83,7 @@ function formatProviderErrorMessage(error, provider, model) {
 
   if (isNotFoundError(error)) {
     const modelHint = model ? ` "${model}"` : '';
-    return `${label} model${modelHint} is unavailable (404) — it may have been renamed, retired by the provider, or misspelled. Open Settings and pick a current model for ${label} (or clear the field to use cue's default), then try again.`;
+    return `${label} model${modelHint} is unavailable (404) — it may have been renamed, retired by the provider, or misspelled. Open Settings and pick a current model for ${label} (or clear the field to use Halyard's default), then try again.`;
   }
 
   return rawMessage || 'Unknown LLM error.';
@@ -104,20 +104,38 @@ const MINIMAX_BASE_URLS = {
 // Qwen (Alibaba Cloud Model Studio / DashScope) is OpenAI-compatible through its
 // "compatible-mode" gateway, which is region-split just like MiniMax: keys and
 // endpoints are bound to either the International (Singapore) or China (Beijing)
-// account, and a key from one region 401s against the other. The default vision
-// models (qwen-vl-*) accept image_url input, so the screenshot path reuses the
-// OpenAI branch via baseURL, same as MiniMax-M3.
+// account, and a key from one region 401s against the other.
 const QWEN_BASE_URLS = {
   intl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
   cn: 'https://dashscope.aliyuncs.com/compatible-mode/v1'
 };
+
+// The defaults are the CONVERSATIONAL models (qwen-flash / qwen-plus), matching
+// the tiers Anker's own router uses. This app is a call copilot: nearly every
+// request is dialogue, and the vl-* vision models were both slower and weaker
+// at it.
+//
+// But a text-only model 400s on image_url input, which would have silently
+// broken the screen features — so when a request actually carries a screenshot,
+// the qwen branch swaps to a vision model for that call only. Choosing by what
+// the request contains, rather than making the user pick a model that can do
+// both, is why the default can be a conversational one at all.
+const QWEN_VISION_DEFAULT = 'qwen-vl-max';
+const QWEN_VISION_RE = /(^|[-/])vl([-.]|$)|omni/i;
+
+/** The model to send this request with, given whether it carries an image. */
+function qwenModelFor(model, imageDataUrl, visionModel) {
+  if (!imageDataUrl) return model;
+  if (QWEN_VISION_RE.test(model || '')) return model; // already vision-capable
+  return visionModel || QWEN_VISION_DEFAULT;
+}
 
 function stripDataUrl(dataUrl) {
   const m = /^data:(.+?);base64,(.*)$/s.exec(dataUrl || '');
   return m ? { mime: m[1], b64: m[2] } : null;
 }
 
-async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken }) {
+async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, extraBody }) {
   const OpenAI = require('openai');
   const client = new OpenAI(baseURL ? { apiKey, baseURL } : { apiKey });
   const messages = [{ role: 'system', content: system }];
@@ -134,7 +152,7 @@ async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUr
       messages.push({ role: t.role, content: t.text });
     }
   });
-  const stream = await client.chat.completions.create({ model, messages, stream: true, max_tokens: maxTokens });
+  const stream = await client.chat.completions.create({ model, messages, stream: true, max_tokens: maxTokens, ...(extraBody || {}) });
   let full = '';
   for await (const part of stream) {
     const d = part.choices && part.choices[0] && part.choices[0].delta && part.choices[0].delta.content;
@@ -262,7 +280,9 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
     response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, stream: true })
+      // num_predict is Ollama's max_tokens. Without it the spoken-answer cap
+      // (prompts.js SPOKEN_MAX_TOKENS) did not apply to local models.
+      body: JSON.stringify({ model, messages, stream: true, ...(maxTokens ? { options: { num_predict: maxTokens } } : {}) })
     });
   } catch (err) {
     throw new Error(`Ollama fetch failed: ${err.message}. Is Ollama running at ${baseUrl}?`);
@@ -352,13 +372,24 @@ function createLLM(settings) {
     async stream(params) {
       if (!ready) throw new Error(configurationError || `Complete the ${provider} provider settings.`);
       const args = { apiKey, baseURL, endpoint, model, maxTokens, ...params, turns: sanitizeTurns(params.turns) };
+      // A caller may cap a single request lower (spoken answers); never raise
+      // it, and never let an explicit undefined erase the default.
+      args.maxTokens = Number.isFinite(params.maxTokens) ? Math.min(params.maxTokens, maxTokens) : maxTokens;
       try {
         if (provider === 'openai') return await streamOpenAI(args);
         if (provider === CUSTOM_PROVIDER) return await streamOpenAI(args);
         if (provider === 'ollama') return await streamOllama(args);
         if (provider === 'groq') return await streamOpenAI({ ...args, baseURL: 'https://api.groq.com/openai/v1' });
         if (provider === 'minimax') return await streamOpenAI({ ...args, baseURL: MINIMAX_BASE_URLS[minimaxRegion] || MINIMAX_BASE_URLS.global_en });
-        if (provider === 'qwen') return await streamOpenAI({ ...args, baseURL: QWEN_BASE_URLS[qwenRegion] || QWEN_BASE_URLS.intl });
+        if (provider === 'qwen') return await streamOpenAI({
+          ...args,
+          model: qwenModelFor(args.model, args.imageDataUrl, settings.qwenVisionModel),
+          baseURL: QWEN_BASE_URLS[qwenRegion] || QWEN_BASE_URLS.intl,
+          // Qwen3 models can reason before answering. Mid-call that is seconds
+          // of silence before the first word, and its content is never shown
+          // (only delta.content is read), so it is explicitly off.
+          extraBody: { enable_thinking: false }
+        });
         if (provider === 'anthropic') return await streamAnthropic(args);
         if (provider === 'gemini') return await streamGemini(args);
         if (provider === 'azure') return await streamAzure(args);
@@ -370,4 +401,4 @@ function createLLM(settings) {
   };
 }
 
-module.exports = { createLLM, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT };
+module.exports = { createLLM, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT, qwenModelFor, QWEN_VISION_DEFAULT };

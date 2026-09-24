@@ -16,7 +16,8 @@ native/systemaudio
 .DS_Store
 
 # User data / secrets — NEVER commit these
-cue-data.json        # contains API keys + personal interview prep
+halyard-data.json    # settings, prompts and personal interview prep
+cue-data.json        # the pre-rename name; kept so an un-migrated copy can never be committed
 *.env
 .env*
 

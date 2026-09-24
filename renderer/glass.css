@@ -1,0 +1,403 @@
+/* Halyard — Liquid Glass (iOS 26 / macOS 26 design language), layered over styles.css.
+ *
+ * What this is and is not (docs/liquid-glass-ui-2026-09-23.md):
+ *   - The window stays transparent and excluded from screen capture; nothing here
+ *     touches that. The desktop shows through the glass to the user only.
+ *   - CSS cannot blur the desktop behind a transparent Electron window, so the
+ *     material is built from tint, a specular rim, an inner light and depth — the
+ *     parts of Liquid Glass that do not need the backdrop — plus adaptive density:
+ *     nearly clear while Halyard waits, denser under text while you read.
+ *   - A native desktop blur (NSGlassEffectView / vibrancy) needs a window fitted
+ *     to the glass first; that is Phase 1–2 of the design doc.
+ *
+ * States on <html data-glass-state="rest|engaged|reading">, set in renderer.js.
+ * Density from Settings → Style → Glass (0–100) as --glass-density (0–1).
+ */
+
+:root {
+  --glass-density: 0.5;
+  --glass-rgb: 16 18 24;
+
+  /* Tint alpha per state. The rest state is where "transparent" lives. */
+  --glass-a-rest:    calc(0.14 + var(--glass-density) * 0.42);
+  --glass-a-engaged: calc(0.26 + var(--glass-density) * 0.44);
+  --glass-a-sheet:   calc(0.52 + var(--glass-density) * 0.34);  /* under text you read */
+  --glass-a:         var(--glass-a-engaged);
+
+  --rim-hi:   rgba(255, 255, 255, 0.55);
+  --rim-mid:  rgba(255, 255, 255, 0.10);
+  --rim-lo:   rgba(255, 255, 255, 0.22);
+  --inner:    inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -1px 1px rgba(0, 0, 0, 0.22), inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --depth:    0 20px 50px rgba(0, 0, 0, 0.30), 0 3px 10px rgba(0, 0, 0, 0.20);
+  --halo:     0 1px 2px rgba(0, 0, 0, 0.55), 0 0 12px rgba(0, 0, 0, 0.25);
+  --focus-ring: 0 0 0 2px rgba(255, 255, 255, 0.92), 0 0 0 4px rgba(60, 131, 245, 0.95);
+
+  --r-panel: 30px;
+  --spring: cubic-bezier(0.32, 1.25, 0.5, 1);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+:root[data-glass-state="rest"]    { --glass-a: var(--glass-a-rest); }
+:root[data-glass-state="engaged"],
+:root[data-glass-state="reading"] { --glass-a: var(--glass-a-engaged); }
+
+/* ---------------------------------------------------------------- material */
+/* Every glass surface: tint + sheen, specular rim (::before), inner light (::after). */
+.glass, #toolbar, .transcript-sidebar {
+  position: relative;
+  isolation: isolate;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.02) 42%, rgba(255, 255, 255, 0) 70%),
+    rgb(var(--glass-rgb) / var(--glass-a));
+  border: 0;
+  box-shadow: var(--inner), var(--depth);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: background-color 420ms var(--ease), box-shadow 420ms var(--ease);
+}
+.glass::before, #toolbar::before, .transcript-sidebar::before {
+  content: "";
+  position: absolute; inset: 0; border-radius: inherit; padding: 1px;
+  background: linear-gradient(135deg, var(--rim-hi), var(--rim-mid) 32%, rgba(255,255,255,0) 55%, var(--rim-mid) 78%, var(--rim-lo));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  pointer-events: none; z-index: 0;
+}
+.glass::after, .transcript-sidebar::after {
+  content: "";
+  position: absolute; inset: 0; border-radius: inherit;
+  background: radial-gradient(120% 70% at 28% -10%, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 60%);
+  pointer-events: none; z-index: 0;
+}
+.glass > *, #toolbar > *, .transcript-sidebar > * { position: relative; z-index: 1; }
+
+/* The toolbar is the window's drag handle, and its pseudo-elements inherit
+   -webkit-app-region: drag. Chromium resolves drag regions in document order,
+   so an ::after layer — which comes after every button — turned the whole
+   toolbar into a drag area and swallowed every click (2026-09-24). No ::after
+   on the toolbar: its inner light is drawn in its own background instead.
+   ::before is safe (it precedes the buttons, which override it). Covered by
+   test/ui/run.js. */
+#toolbar {
+  background:
+    radial-gradient(120% 70% at 28% -10%, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 60%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.02) 42%, rgba(255, 255, 255, 0) 70%),
+    rgb(var(--glass-rgb) / var(--glass-a));
+}
+
+/* Sheets you read or type in are always dense: legibility before transparency. */
+#settings, #onboard, #consent { --glass-a: var(--glass-a-sheet); }
+
+/* ---------------------------------------------------------------- panel */
+#panel-wrap { width: min(640px, 94vw); }
+.glass { border-radius: var(--r-panel); }
+#panel { padding: 18px 18px 16px; }
+#live-dot { top: 2px; left: 2px; }
+#stt-status { top: 16px; left: 22px; }
+
+/* Answers sit on their own denser sheet with a text halo, so they stay readable
+   over a white document, a slide or a video while the panel itself stays clear. */
+.ai-text {
+  background: rgb(var(--glass-rgb) / var(--glass-a-sheet));
+  border-radius: 20px;
+  padding: 12px 16px;
+  margin: 10px 0 2px;
+  font-size: 18px; line-height: 1.5; font-weight: 460;
+  text-shadow: var(--halo);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+.ai-text.small { font-size: 15.5px; }
+.ai-text:empty { display: none; }
+.user-bubble {
+  border-radius: 20px 20px 6px 20px;
+  background: linear-gradient(180deg, #5a9bff, #3c83f5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 14px rgba(60, 131, 245, 0.35);
+}
+.status-line, .category-pill { text-shadow: var(--halo); }
+
+/* ---------------------------------------------------------------- controls */
+/* Capsules of their own glass: the control layer floats on the content layer. */
+#action-row { gap: 6px; row-gap: 6px; margin-top: 10px; }
+#action-row .sep { display: none; }
+.act, .act-secondary {
+  border-radius: 999px;
+  padding: 7px 13px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.04)), rgb(var(--glass-rgb) / 0.34);
+  border: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 13.5px; font-weight: 520;
+  text-shadow: var(--halo);
+  transition: transform 260ms var(--spring), background 200ms ease, box-shadow 200ms ease;
+}
+.act:hover { background: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.08)), rgb(var(--glass-rgb) / 0.42); transform: translateY(-1px); }
+.act:active { transform: scale(0.96); }
+.act-primary {
+  background: linear-gradient(180deg, rgba(90, 155, 255, 0.55), rgba(60, 131, 245, 0.45));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.40), inset 0 0 0 0.5px rgba(255, 255, 255, 0.25), 0 4px 16px rgba(60, 131, 245, 0.30);
+  color: #fff; font-weight: 600; font-size: 14px;
+}
+.act-primary:hover { background: linear-gradient(180deg, rgba(100, 165, 255, 0.70), rgba(60, 131, 245, 0.60)); }
+.shortcut-hint { color: rgba(255, 255, 255, 0.55); }
+
+#composer {
+  border-radius: 22px;
+  /* A well you type into: darker than the glass around it, never lighter than
+     the answer sheet's lower bound, so text stays legible over a white page. */
+  background: rgb(var(--glass-rgb) / max(0.46, calc(var(--glass-a) + 0.18)));
+  border: 0;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.25), inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  margin-top: 12px;
+  margin-bottom: 2px;
+}
+#composer.focused { box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.25), inset 0 0 0 1px rgba(120, 170, 255, 0.55), 0 0 0 4px rgba(60, 131, 245, 0.18); }
+#composer.stt-ready { margin-bottom: 24px; }
+.response-sep { color: rgba(255, 255, 255, 0.75); text-shadow: var(--halo); }
+.response-sep::before, .response-sep::after { background: rgba(255, 255, 255, 0.18); }
+#placeholder { color: rgba(255, 255, 255, 0.55); text-shadow: var(--halo); }
+#input { text-shadow: var(--halo); }
+.smart-pill, .history-btn, .more-btn {
+  background: rgba(255, 255, 255, 0.10);
+  border: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  transition: transform 260ms var(--spring), background 200ms ease;
+}
+.history-btn, .more-btn { width: 30px; height: 30px; }
+.smart-pill:active, .history-btn:active, .more-btn:active { transform: scale(0.94); }
+#send-btn {
+  width: 34px; height: 34px;
+  background: radial-gradient(120% 120% at 30% 20%, #72acff, #3c83f5 60%, #2f6fe0);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 4px 14px rgba(60, 131, 245, 0.45);
+  transition: transform 260ms var(--spring), filter 200ms ease;
+}
+#send-btn:active { transform: scale(0.92); }
+
+/* ---------------------------------------------------------------- toolbar */
+#toolbar { border-radius: 999px; padding: 5px 6px; }
+/* Brand pill — the Halyard mark and name, like the product ad. Opens the menu. */
+#toolbar { gap: 6px; padding: 5px; }
+.tb-brand {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 32px; padding: 0 10px 0 8px; border-radius: 999px !important;
+  background: linear-gradient(180deg, rgba(40, 70, 110, 0.85), rgba(12, 30, 52, 0.9)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 0.5px rgba(255, 255, 255, 0.22), 0 2px 8px rgba(0, 0, 0, 0.25);
+  color: #fff; font: 700 14px var(--font); letter-spacing: -0.01em;
+}
+.tb-brand:hover { filter: brightness(1.12); }
+.tb-mark { display: inline-flex; color: #fff; }
+.tb-brand .chev { display: inline-flex; opacity: 0.8; transition: transform 260ms var(--spring); }
+.tb-brand[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.tb-brand.collapsed { box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), inset 0 0 0 1px rgba(127, 182, 255, 0.6), 0 2px 8px rgba(0,0,0,0.25); }
+
+/* Listen / pause / stop — one capsule group. */
+.tb-capture { display: inline-flex; gap: 4px; padding: 2px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.18); }
+.tb-listen, .tb-pause {
+  height: 28px; min-width: 28px; padding: 0 9px; border-radius: 999px !important; gap: 6px;
+  background: rgba(255, 255, 255, 0.10) !important; color: #fff; font: 600 13px var(--font);
+}
+.tb-listen .ic, .tb-pause .ic { display: inline-flex; }
+.tb-listen.active { background: rgba(255, 90, 90, 0.22) !important; color: #ffb4b4; padding: 0 8px; }
+.tb-listen:not(.active) { background: linear-gradient(180deg, rgba(90, 155, 255, 0.55), rgba(60, 131, 245, 0.45)) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,0.35); }
+.tb-listen-label:empty { display: none; }
+.tb-listen.busy { opacity: 0.6; cursor: progress; }
+.tb-listen.busy .ic { animation: pulse 1.2s ease-in-out infinite; }
+:root[data-capture-paused] .tb-pause { background: rgba(250, 204, 21, 0.25) !important; color: #fde68a; }
+:root[data-capture-paused] #live-dot { background: #facc15 !important; box-shadow: 0 0 0 3px rgba(250,204,21,0.25) !important; animation: none !important; }
+
+.tb-grip { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 28px; border-radius: 8px; cursor: grab; }
+.tb-grip:hover { background: rgba(255, 255, 255, 0.08); }
+.tb-grip .drag-dots { width: 10px; height: 14px; }
+.tb-quit { width: 28px !important; height: 28px !important; border-radius: 999px !important; background: rgba(255, 255, 255, 0.10) !important; color: rgba(255,255,255,0.85) !important; }
+.tb-quit:hover { background: rgba(255, 68, 68, 0.28) !important; color: #fff !important; }
+
+/* The menu is a small glass sheet under the brand pill. */
+.tb-menu {
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 30; min-width: 220px;
+  padding: 6px; border-radius: 18px; display: flex; flex-direction: column; gap: 2px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.10), rgba(255,255,255,0.02)), rgb(var(--glass-rgb) / max(0.96, var(--glass-a-sheet)));
+  box-shadow: var(--inner), var(--depth);
+  -webkit-app-region: no-drag;
+  animation: overlayIn 180ms var(--ease);
+}
+.tb-menu.hidden { display: none; }
+/* The generic "#toolbar > * { position: relative }" rule above must not win
+   here, or the menu joins the flex row and stretches the pill. The toolbar is
+   raised so the menu draws over the panel below it. */
+#toolbar > .tb-menu { position: absolute; z-index: 30; }
+#toolbar { z-index: 20; }
+.tb-menu button {
+  display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px;
+  border: 0; border-radius: 11px !important; background: transparent !important; color: #fff; font: 500 13.5px var(--font); text-align: left; cursor: pointer;
+}
+.tb-menu button:hover, .tb-menu button:focus-visible { background: rgba(255, 255, 255, 0.12) !important; }
+.tb-menu .ic { display: inline-flex; color: rgba(255,255,255,0.8); }
+.tb-menu-label { flex: 1; }
+.tb-menu kbd { font: 500 11.5px var(--font); color: rgba(255,255,255,0.5); }
+.tb-menu-sep { height: 1px; margin: 4px 8px; background: rgba(255,255,255,0.12); }
+#menu-quit:hover { background: rgba(255, 68, 68, 0.22) !important; }
+.tb-divider { background: rgba(255, 255, 255, 0.14); }
+#toolbar button { transition: transform 260ms var(--spring), background 160ms ease; }
+#toolbar button:active { transform: scale(0.92); }
+
+/* ---------------------------------------------------------------- header + tabs */
+#panel-head { display: flex; align-items: center; gap: 8px; margin: -2px 0 6px; padding-left: 10px; z-index: 5 !important; }
+.p-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: rgb(var(--glass-rgb) / 0.35); box-shadow: inset 0 1px 1px rgba(0,0,0,0.25), inset 0 0 0 0.5px rgba(255,255,255,0.12); }
+.p-tab {
+  position: relative; display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 13px; border: 0; border-radius: 999px; cursor: pointer;
+  background: transparent; color: rgba(255,255,255,0.72); font: 560 13px var(--font); text-shadow: var(--halo);
+  transition: background 220ms var(--ease), color 220ms var(--ease), transform 260ms var(--spring);
+}
+.p-tab:hover { color: #fff; }
+.p-tab:active { transform: scale(0.96); }
+.p-tab.on { color: #fff; background: linear-gradient(180deg, rgba(255,255,255,0.20), rgba(255,255,255,0.08)); box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), 0 1px 4px rgba(0,0,0,0.25); }
+.p-tab-count { font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.55); font-variant-numeric: tabular-nums; }
+.p-tab-count:empty { display: none; }
+.p-tab-dot { display: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 6px rgba(60,131,245,0.8); }
+.p-tab-dot.show { display: inline-block; }
+#panel-head #stt-status { position: static; padding: 3px 9px; border-radius: 999px; background: rgb(var(--glass-rgb) / 0.35); font-size: 9.5px; text-shadow: none; }
+
+/* Transcript pane: same place as the answers, same reading density. */
+#transcript-pane { display: flex; flex-direction: column; max-height: 50vh; min-height: 140px; margin-top: 6px; }
+#transcript-pane.hidden { display: none; }
+#transcript-pane .ts-list { flex: 1; overflow-y: auto; gap: 6px; padding: 4px 2px; }
+#transcript-pane .ts-turn { font-size: 13.5px; line-height: 1.5; padding: 8px 12px; border-radius: 14px; }
+#transcript-pane .ts-turn.ts-them { background: rgb(var(--glass-rgb) / var(--glass-a-sheet)); color: rgba(255,255,255,0.95); }
+#transcript-pane .ts-turn.ts-you { background: rgba(60, 131, 245, 0.30); color: #eaf2ff; align-self: flex-end; max-width: 88%; }
+#transcript-pane .ts-channel { opacity: 0.65; }
+#transcript-pane .ts-placeholder { color: rgba(255,255,255,0.75); text-shadow: var(--halo); font-style: normal; }
+#transcript-pane .ts-footer { border-top: 0; margin-top: 6px; padding-top: 0; display: flex; justify-content: flex-end; }
+#transcript-pane .ts-clear-btn { width: auto; padding: 5px 12px; border-radius: 999px; }
+
+/* Prep pane — pre-call context per mode. */
+#prep-pane { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; max-height: 52vh; overflow-y: auto; }
+#prep-pane.hidden { display: none; }
+.prep-head { display: flex; align-items: baseline; gap: 8px; color: rgba(255,255,255,0.75); font-size: 13px; text-shadow: var(--halo); }
+.prep-head strong { color: #fff; font-weight: 620; }
+.prep-saved { margin-left: auto; font-size: 11.5px; color: rgba(134,239,172,0.9); }
+.prep-label { display: flex; justify-content: space-between; margin-top: 6px; color: rgba(255,255,255,0.9); font: 600 12.5px var(--font); text-shadow: var(--halo); }
+.prep-count { font-weight: 500; color: rgba(255,255,255,0.5); font-variant-numeric: tabular-nums; }
+#prep-pane textarea {
+  width: 100%; resize: vertical; padding: 10px 12px; border: 0; border-radius: 14px; outline: none;
+  background: rgb(var(--glass-rgb) / max(0.6, var(--glass-a-sheet))); color: var(--tx-1);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.35), inset 0 0 0 0.5px rgba(255,255,255,0.12);
+  font: 13px/1.5 var(--font); -webkit-user-select: text; user-select: text;
+}
+#prep-pane textarea:focus { box-shadow: inset 0 1px 2px rgba(0,0,0,0.35), inset 0 0 0 1px rgba(120,170,255,0.6), 0 0 0 3px rgba(60,131,245,0.2); }
+#prep-pane textarea::placeholder { color: rgba(255,255,255,0.42); }
+.prep-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.prep-note { font-size: 11.5px; color: rgba(255,255,255,0.55); text-shadow: var(--halo); }
+.prep-ghost, .prep-primary { height: 32px; padding: 0 14px; border: 0; border-radius: 999px; cursor: pointer; font: 560 12.5px var(--font); transition: transform 260ms var(--spring); }
+.prep-ghost { background: rgb(var(--glass-rgb) / 0.35); color: rgba(255,255,255,0.8); box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), inset 0 0 0 0.5px rgba(255,255,255,0.14); }
+.prep-primary { color: #fff; background: linear-gradient(180deg, #5a9bff, #3c83f5); box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 3px 10px rgba(60,131,245,0.35); }
+.prep-ghost:active, .prep-primary:active { transform: scale(0.96); }
+.p-tab-dot.on-context { background: #86efac; box-shadow: 0 0 6px rgba(134,239,172,0.7); }
+
+/* Mode pill + menu in the panel header. */
+.mode-wrap { position: relative; }
+.mode-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 9px;
+  border: 0; border-radius: 999px; cursor: pointer; color: rgba(255,255,255,0.88); font: 560 12.5px var(--font);
+  background: rgb(var(--glass-rgb) / 0.35); box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), inset 0 0 0 0.5px rgba(255,255,255,0.14);
+  text-shadow: var(--halo); transition: transform 260ms var(--spring), background 200ms ease;
+}
+.mode-pill .ic, .mode-pill .chev { display: inline-flex; }
+.mode-pill .chev { opacity: 0.7; }
+.mode-pill:active { transform: scale(0.96); }
+.mode-pill.on { color: #fff; background: linear-gradient(180deg, rgba(90,155,255,0.45), rgba(60,131,245,0.35)); box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), inset 0 0 0 0.5px rgba(127,182,255,0.5); }
+.mode-pill[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.mode-menu { left: auto; right: 0; top: calc(100% + 6px); min-width: 250px; }
+.mode-check { display: inline-flex; width: 16px; color: #9cc7ff; }
+
+/* "Use Screen" chip — on is tinted blue, off is plain glass. */
+.screen-pill.on { color: #cfe3ff; background: rgba(60, 131, 245, 0.28); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), inset 0 0 0 0.5px rgba(127,182,255,0.5); }
+.screen-pill.on .ic { color: #9cc7ff; }
+.screen-pill:not(.on) { color: rgba(255,255,255,0.6); }
+
+/* ---------------------------------------------------------------- sidebar */
+.transcript-sidebar { border-radius: 24px; }
+.ts-turn { text-shadow: var(--halo); }
+.ts-turn.ts-them { background: rgb(var(--glass-rgb) / 0.35); }
+.ts-turn.ts-you { background: rgba(60, 131, 245, 0.16); }
+
+/* ---------------------------------------------------------------- sheets */
+#settings-scrim, #onboard-scrim, #consent-scrim { background: rgba(0, 0, 0, 0.22); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+#settings, #onboard, #consent { border-radius: 28px; }
+.s-tab, .s-seg button, .s-action, .s-skill { border-radius: 12px; }
+.s-tab.on, .s-seg button.on { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2); }
+.s-close, .ob-primary { border-radius: 999px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(60, 131, 245, 0.35); }
+.s-glass-row { display: flex; align-items: center; gap: 12px; }
+.s-glass-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+.s-glass-row span { width: 36px; text-align: right; color: var(--tx-mut); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* ---------------------------------------------------------------- settings: one visual language
+   Every page uses the panel's vocabulary: segmented capsule tabs (like Chat |
+   Transcript), capsule buttons, recessed wells for inputs, and inner glass
+   cards. The Anker sync pane used to be an opaque navy page of its own. */
+.s-tabs { gap: 2px; padding: 3px; border-radius: 999px; background: rgb(var(--glass-rgb) / 0.45); box-shadow: inset 0 1px 1px rgba(0,0,0,0.25), inset 0 0 0 0.5px rgba(255,255,255,0.12); flex-wrap: wrap; }
+.s-tab { flex: 1 0 auto; min-width: 0; height: 30px; padding: 0 12px; border: 0 !important; border-radius: 999px !important; background: transparent; color: rgba(255,255,255,0.7); font: 560 12.5px var(--font); }
+.s-tab:hover { color: #fff; background: rgba(255,255,255,0.06); }
+.s-tab.on { color: #fff !important; background: linear-gradient(180deg, rgba(255,255,255,0.20), rgba(255,255,255,0.08)) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), 0 1px 4px rgba(0,0,0,0.25) !important; }
+
+.s-seg button, .s-action, [data-pane="anker"] button, .s-upload-btn {
+  height: 32px; min-height: 0; padding: 0 14px; border: 0 !important; border-radius: 999px !important;
+  background: linear-gradient(180deg, rgba(255,255,255,0.12), rgba(255,255,255,0.04)), rgb(var(--glass-rgb) / 0.35) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.20), inset 0 0 0 0.5px rgba(255,255,255,0.14);
+  color: rgba(255,255,255,0.92); font: 520 12.5px var(--font); cursor: pointer;
+  transition: transform 260ms var(--spring), background 200ms ease;
+}
+.s-seg button:active, .s-action:active, [data-pane="anker"] button:active { transform: scale(0.96); }
+.s-seg button.on { color: #fff; background: linear-gradient(180deg, rgba(90,155,255,0.55), rgba(60,131,245,0.42)) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), inset 0 0 0 0.5px rgba(127,182,255,0.5); }
+.s-action.danger:hover:not(:disabled) { background: rgba(239,68,68,0.25) !important; }
+.s-seg button:disabled, .s-action:disabled, [data-pane="anker"] button:disabled { opacity: 0.45; cursor: default; }
+
+.s-field input, .s-select, #settings textarea, #settings input[type="text"], #settings input[type="password"], #settings input[type="url"], #settings input[type="number"], [data-pane="anker"] input.s-input, [data-pane="anker"] pre {
+  border: 0 !important; border-radius: 12px !important;
+  background: rgb(var(--glass-rgb) / 0.55) !important; color: var(--tx-1) !important;
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.35), inset 0 0 0 0.5px rgba(255,255,255,0.12);
+  font-family: var(--font);
+}
+.s-field input:focus, .s-select:focus, #settings textarea:focus, [data-pane="anker"] input.s-input:focus { box-shadow: inset 0 1px 2px rgba(0,0,0,0.35), inset 0 0 0 1px rgba(120,170,255,0.6), 0 0 0 3px rgba(60,131,245,0.2) !important; }
+.whisper-card, .s-hint-block, .s-skill { border: 0 !important; border-radius: 16px !important; background: rgb(var(--glass-rgb) / 0.35) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), inset 0 0 0 0.5px rgba(255,255,255,0.10); }
+.s-label { color: rgba(255,255,255,0.92); }
+
+[data-pane="anker"] { background: transparent !important; border: 0 !important; padding: 0 !important; color: var(--tx-2) !important; }
+[data-pane="anker"] h2 { font: 650 17px var(--font) !important; color: var(--tx-1); margin: 4px 0 2px !important; letter-spacing: -0.01em; }
+[data-pane="anker"] h3 { font: 600 14px var(--font); color: var(--tx-1); }
+[data-pane="anker"] .s-help { color: var(--tx-mut) !important; font-size: 12px !important; margin-left: 0 !important; }
+[data-pane="anker"] #anker-connection { display: inline-flex; align-self: flex-start; padding: 4px 11px; border-radius: 999px; background: rgb(var(--glass-rgb) / 0.45); font-size: 12px; color: var(--tx-2); margin: 2px 0; }
+[data-pane="anker"] input.s-input { min-height: 36px !important; padding: 8px 12px !important; }
+[data-pane="anker"] #anker-preview { align-self: flex-start; }
+/* A settings pane is a scrolling flex column. Without this, a pane with more
+   content than fits squeezed its children instead of scrolling — the Anker
+   pane's "Preview current transcript" button was rendered 0 px tall. */
+.s-tab-pane > * { flex-shrink: 0; }
+
+/* Banners and toasts read over any backdrop. */
+#mic-perm-banner, #sys-audio-banner, #halyard-status { border-radius: 18px; text-shadow: var(--halo); }
+#toast { border-radius: 999px; }
+
+/* ---------------------------------------------------------------- rest state */
+/* Waiting: controls recede, the live dot and the last answer stay crisp. */
+:root[data-glass-state="rest"] #action-row,
+:root[data-glass-state="rest"] #composer-bottom { opacity: 0.62; }
+#action-row, #composer-bottom { transition: opacity 360ms var(--ease); }
+
+/* ---------------------------------------------------------------- focus */
+button:focus { outline: none; }
+:focus-visible { outline: none; box-shadow: var(--focus-ring) !important; }
+
+/* ---------------------------------------------------------------- accessibility */
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass-a-rest: 0.9; --glass-a-engaged: 0.92; --glass-a-sheet: 0.95; }
+  .glass::after, #toolbar::after, .transcript-sidebar::after { display: none; }
+}
+:root[data-reduced-transparency] { --glass-a-rest: 0.9; --glass-a-engaged: 0.92; --glass-a-sheet: 0.95; }
+@media (prefers-contrast: more) {
+  :root { --rim-hi: rgba(255, 255, 255, 0.85); --rim-mid: rgba(255, 255, 255, 0.45); --rim-lo: rgba(255, 255, 255, 0.6); --glass-a-sheet: 0.94; }
+  .act, .act-secondary { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .glass, #toolbar, .transcript-sidebar, .act, #send-btn, #action-row, #composer-bottom { transition: none !important; }
+  .act:hover { transform: none; }
+}

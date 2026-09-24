@@ -51,6 +51,31 @@ class LocalWhisperTranscriber {
     this.acceptingAudio = true;
   }
 
+  /**
+   * A complete utterance, already segmented upstream.
+   *
+   * push() feeds the internal segmenter, which applies its own energy VAD —
+   * measured in docs/vad-evaluation-2026-09-20.md as producing no boundary at
+   * all on most real speech. When Silero has already decided the boundary,
+   * re-segmenting it is how a finished utterance gets silently dropped.
+   */
+  pushUtterance(channel, pcm) {
+    this._enqueue(channel, pcm);
+  }
+
+  /**
+   * Release whatever the energy segmenter is holding for one channel, now.
+   *
+   * Called when Silero takes a channel over. From then on push() is no longer
+   * fed for it, so a partial utterance would otherwise sit in the segmenter
+   * until stop() — and be transcribed then, duplicating turns Silero already
+   * delivered. The segmenter stays usable in case the model detaches.
+   */
+  flushChannel(channel) {
+    const segmenter = this.segmenters.get(channel);
+    if (segmenter) segmenter.stop();
+  }
+
   push(channel, pcm) {
     if (!this.acceptingAudio) return;
     const segmenter = this.segmenters.get(channel);

@@ -27,18 +27,29 @@ const canNotarize =
 
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
-  appId: "com.cue.overlay",
-  productName: "cue",
+  appId: "com.anker.halyard",
+  // Display name: Finder, the menu bar, the installer shortcut. It contains
+  // spaces deliberately and must NOT reach a filename.
+  productName: "Halyard",
   asar: false,
   publish: null,
-  artifactName: "${productName}-${version}-${os}-${arch}.${ext}",
+  // Interpolating ${productName} here produced
+  // "Anker Call Intelligence-0.2.2-mac-arm64.zip". Anker's release manifest
+  // validates filenames against /^[A-Za-z0-9_.-]+\.(exe|zip|AppImage)$/ in
+  // lib/calls/releases.ts, which rejects spaces — so no built artifact could
+  // ever be registered for download. A URL-safe slug keeps the two in step;
+  // see the manifest-compatibility test in test/build-config.test.js.
+  artifactName: "halyard-${version}-${os}-${arch}.${ext}",
   // An allowlist, so anything new has to be added here or it simply is not in
   // the shipped app — and the only symptom is a require() that throws at
   // launch, in a build that ran fine from source.
-  files: ["main.js", "preload.js", "src/**/*", "renderer/**/*", "vendor/**/*"],
+  files: ["main.js", "preload.js", "src/**/*", "renderer/**/*", "vendor/**/*", "skills/**/*", "LICENSE", "README.md", "docs/anker-sync.md"],
   directories: { buildResources: "build-resources" },
+  // Generated from build-resources/icon.svg by scripts/make-icon.js.
+  icon: "build-resources/icon.png",
   afterPack: "scripts/after-pack.js",
   mac: {
+    icon: "build-resources/icon.icns",
     target: [{ target: "zip", arch: ["x64", "arm64"] }],
     category: "public.app-category.productivity",
     // With a real cert, let electron-builder discover it and apply the hardened
@@ -55,23 +66,25 @@ module.exports = {
     extendInfo: {
       LSUIElement: true,
       NSMicrophoneUsageDescription:
-        "cue transcribes your microphone so it can help you in conversations.",
-      NSCameraUsageDescription: "cue does not use the camera.",
+        "Halyard transcribes your microphone so it can help you in conversations.",
+      NSCameraUsageDescription: "Halyard does not use the camera.",
       NSAudioCaptureUsageDescription:
-        "cue captures system audio to transcribe the other participant in a call.",
+        "Halyard captures system audio to transcribe the other participant in a call.",
     },
   },
   win: {
     target: [{ target: "nsis", arch: ["x64"] }],
-    artifactName: "${productName}-win-${arch}.${ext}",
+    // No override: the top-level pattern already resolves ${os} to "win", and
+    // this one also dropped ${version}, so Windows releases were unversioned
+    // as well as unusable.
   },
-  // A per-user install with a visible directory step: cue is a personal overlay,
+  // A per-user install with a visible directory step: Halyard is a personal overlay,
   // not a machine-wide service, so it should never need an elevation prompt.
   nsis: {
     oneClick: false,
     perMachine: false,
     allowToChangeInstallationDirectory: true,
-    shortcutName: "cue",
+    shortcutName: "Anker Call Intelligence",
   },
   linux: {
     target: [{ target: "AppImage", arch: ["x64", "arm64"] }],
