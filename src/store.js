@@ -51,6 +51,24 @@ const DEFAULTS = {
   // points", "casual tone". Applied to every LLM mode EXCEPT LeetCode (kept
   // strict for coding problems).
   aiRules: '',
+  // Features kept in the codebase but hidden from the UI. true = archived.
+  // interviewPrep: the prep chips and the Profile, Interview Prep and Q&A tabs
+  // (archived 2026-09-23). Their stored fields above are kept, and are only
+  // sent to the model while the interview skill below is on. Turning that
+  // skill on shows this UI again.
+  archivedFeatures: { interviewPrep: true },
+  // Opt-in specialisations of call intelligence (src/skills.js). Off means the
+  // default call prompts, with no personal documents sent to the model.
+  // interview: answer as a job candidate using the résumé, JD and STAR stories;
+  // switching it on also shows the archived interview-prep UI to edit them.
+  skills: { interview: false },
+  // Answer a complete question from the other side as soon as they pause,
+  // without a click (renderer.js autoAnswer). Only while listening.
+  autoAnswer: true,
+  // Liquid Glass density, 0–100 (renderer/glass.css). Lower = more see-through.
+  glassDensity: 50,
+  // Composer "Use Screen" chip: attach a screenshot to typed questions.
+  useScreen: true,
   // Window position
   windowX: null,
   windowY: null,

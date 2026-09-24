@@ -135,7 +135,7 @@ function stripDataUrl(dataUrl) {
   return m ? { mime: m[1], b64: m[2] } : null;
 }
 
-async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken }) {
+async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, extraBody }) {
   const OpenAI = require('openai');
   const client = new OpenAI(baseURL ? { apiKey, baseURL } : { apiKey });
   const messages = [{ role: 'system', content: system }];
@@ -152,7 +152,7 @@ async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUr
       messages.push({ role: t.role, content: t.text });
     }
   });
-  const stream = await client.chat.completions.create({ model, messages, stream: true, max_tokens: maxTokens });
+  const stream = await client.chat.completions.create({ model, messages, stream: true, max_tokens: maxTokens, ...(extraBody || {}) });
   let full = '';
   for await (const part of stream) {
     const d = part.choices && part.choices[0] && part.choices[0].delta && part.choices[0].delta.content;
@@ -280,7 +280,9 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
     response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, stream: true })
+      // num_predict is Ollama's max_tokens. Without it the spoken-answer cap
+      // (prompts.js SPOKEN_MAX_TOKENS) did not apply to local models.
+      body: JSON.stringify({ model, messages, stream: true, ...(maxTokens ? { options: { num_predict: maxTokens } } : {}) })
     });
   } catch (err) {
     throw new Error(`Ollama fetch failed: ${err.message}. Is Ollama running at ${baseUrl}?`);
@@ -370,6 +372,9 @@ function createLLM(settings) {
     async stream(params) {
       if (!ready) throw new Error(configurationError || `Complete the ${provider} provider settings.`);
       const args = { apiKey, baseURL, endpoint, model, maxTokens, ...params, turns: sanitizeTurns(params.turns) };
+      // A caller may cap a single request lower (spoken answers); never raise
+      // it, and never let an explicit undefined erase the default.
+      args.maxTokens = Number.isFinite(params.maxTokens) ? Math.min(params.maxTokens, maxTokens) : maxTokens;
       try {
         if (provider === 'openai') return await streamOpenAI(args);
         if (provider === CUSTOM_PROVIDER) return await streamOpenAI(args);
@@ -379,7 +384,11 @@ function createLLM(settings) {
         if (provider === 'qwen') return await streamOpenAI({
           ...args,
           model: qwenModelFor(args.model, args.imageDataUrl, settings.qwenVisionModel),
-          baseURL: QWEN_BASE_URLS[qwenRegion] || QWEN_BASE_URLS.intl
+          baseURL: QWEN_BASE_URLS[qwenRegion] || QWEN_BASE_URLS.intl,
+          // Qwen3 models can reason before answering. Mid-call that is seconds
+          // of silence before the first word, and its content is never shown
+          // (only delta.content is read), so it is explicitly off.
+          extraBody: { enable_thinking: false }
         });
         if (provider === 'anthropic') return await streamAnthropic(args);
         if (provider === 'gemini') return await streamGemini(args);

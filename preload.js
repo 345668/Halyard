@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('halyard', {
   ankerAsk: question => ipcRenderer.invoke('anker:ask', question),
   settingsGet: () => ipcRenderer.invoke('settings:get'),
   settingsSet: (patch) => ipcRenderer.invoke('settings:set', patch),
+  skillsList: () => ipcRenderer.invoke('skills:list'),
+  skillsOpenFolder: () => ipcRenderer.invoke('skills:open-folder'),
   whisperModels: () => ipcRenderer.invoke('whisper:models'),
   whisperModelDownload: (modelId) => ipcRenderer.invoke('whisper:model-download', modelId),
   whisperModelCancel: (modelId) => ipcRenderer.invoke('whisper:model-cancel', modelId),
@@ -26,6 +28,7 @@ contextBridge.exposeInMainWorld('halyard', {
     return false;
   }),
   captureState: () => ipcRenderer.invoke('capture:state'),
+  capturePause: (paused) => ipcRenderer.invoke('capture:pause', paused),
   micPcm: (arrayBuffer) => ipcRenderer.send('mic:pcm', arrayBuffer),
   systemPcm: (arrayBuffer) => ipcRenderer.send('system:pcm', arrayBuffer),
   // Silero decides utterance boundaries in the renderer; main receives whole
@@ -50,7 +53,7 @@ contextBridge.exposeInMainWorld('halyard', {
   permissionsContinue: () => ipcRenderer.send('permissions:continue'),
   log: (msg) => ipcRenderer.send('log', msg),
   on: (channel, cb) => {
-    const allowed = ['capture:state', 'llm:start', 'llm:token', 'llm:done', 'llm:error', 'status', 'transcript', 'stt:interim', 'stt:final', 'stt:status', 'vad:state', 'applink:consent-request', 'hide:toggle', 'whisper:download-progress', 'whisper:models-changed'];
+    const allowed = ['capture:state', 'llm:start', 'llm:token', 'llm:done', 'llm:error', 'status', 'transcript', 'stt:interim', 'stt:final', 'stt:status', 'vad:state', 'applink:consent-request', 'hide:toggle', 'whisper:download-progress', 'whisper:models-changed', 'sysaudio:silent'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, data) => cb(data));
   }

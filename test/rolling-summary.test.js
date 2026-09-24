@@ -102,7 +102,9 @@ test('the folder is given the model, the busy check and the lull', () => {
 
 test('the brief reaches the prompt, ahead of the live window', () => {
   assert.match(main, /const briefBlock = briefFolder\.block\(\);/);
-  assert.match(main, /if \(briefBlock\) contextBlock = briefBlock \+ '\\n\\n' \+ contextBlock;/);
+  // Ahead of any skill context, and without a trailing separator (or the
+  // string "null", which the old concatenation produced) when there is none.
+  assert.match(main, /if \(briefBlock\) contextBlock = briefBlock \+ \(contextBlock \? '\\n\\n' \+ contextBlock : ''\);/);
 });
 
 test('the brief is per call, not per process', () => {

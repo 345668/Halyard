@@ -130,3 +130,14 @@ test('an empty or punctuation-only turn is never an echo', () => {
     assert.equal(filter.inspect(junk, 1500).echo, false);
   }
 });
+
+// The order the 2026-09-23 capture actually delivered them in: the
+// microphone's copy finished transcribing BEFORE the remote original. The
+// filter itself is order-agnostic once both are known; main.js holds a local
+// turn while the other party is speaking so the remote one can arrive first.
+test('bleed that arrived before its remote original is still recognised once the original is noted', () => {
+  const filter = createEchoFilter();
+  assert.equal(filter.inspect(BLEED, 1000).echo, false, 'nothing to compare against yet');
+  filter.noteRemote(REMOTE, 3500);
+  assert.equal(filter.inspect(BLEED, 1000).echo, true);
+});

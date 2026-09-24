@@ -368,3 +368,22 @@ test('createLLM: leaves a user-chosen current Gemini model alone', () => {
   }));
   assert.equal(llm.model, 'gemini-3.5-flash');
 });
+
+test('qwen: thinking is off, and a spoken action caps tokens without raising the limit', async () => {
+  const llm = createLLM(qwenSettings({ smart: false, models: { qwen: { fast: 'qwen-flash', smart: 'qwen-plus' } } }));
+  await llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], maxTokens: 220, onToken() {} });
+  assert.equal(capturedCompletionRequest.enable_thinking, false);
+  assert.equal(capturedCompletionRequest.max_tokens, 220);
+
+  await llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], maxTokens: 99999, onToken() {} });
+  assert.equal(capturedCompletionRequest.max_tokens, 700, 'never above the configured limit');
+
+  await llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], maxTokens: undefined, onToken() {} });
+  assert.equal(capturedCompletionRequest.max_tokens, 700, 'undefined keeps the default');
+});
+
+test('non-qwen OpenAI-compatible providers are not sent enable_thinking', async () => {
+  const llm = createLLM(createCustomSettings());
+  await llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], onToken() {} });
+  assert.equal('enable_thinking' in capturedCompletionRequest, false);
+});

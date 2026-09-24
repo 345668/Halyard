@@ -43,10 +43,13 @@ module.exports = {
   // An allowlist, so anything new has to be added here or it simply is not in
   // the shipped app — and the only symptom is a require() that throws at
   // launch, in a build that ran fine from source.
-  files: ["main.js", "preload.js", "src/**/*", "renderer/**/*", "vendor/**/*", "LICENSE", "README.md", "docs/anker-sync.md"],
+  files: ["main.js", "preload.js", "src/**/*", "renderer/**/*", "vendor/**/*", "skills/**/*", "LICENSE", "README.md", "docs/anker-sync.md"],
   directories: { buildResources: "build-resources" },
+  // Generated from build-resources/icon.svg by scripts/make-icon.js.
+  icon: "build-resources/icon.png",
   afterPack: "scripts/after-pack.js",
   mac: {
+    icon: "build-resources/icon.icns",
     target: [{ target: "zip", arch: ["x64", "arm64"] }],
     category: "public.app-category.productivity",
     // With a real cert, let electron-builder discover it and apply the hardened

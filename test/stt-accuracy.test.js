@@ -16,12 +16,14 @@ test('looksLikeHallucination keeps real speech', () => {
 });
 
 test('buildVocabPrompt seeds base vocab and resume proper nouns, capped', () => {
-  const p = buildVocabPrompt({ resumeText: 'Optum EKS Terraform', jobDescription: 'AWS SRE' });
+  // Résumé nouns are used only with the interview skill on (stt.js, 2026-09-24);
+  // stt-transcribe.test.js covers the skill-off case.
+  const p = buildVocabPrompt({ resumeText: 'Optum EKS Terraform', jobDescription: 'AWS SRE', skills: { interview: true } });
   assert.ok(p.includes('Kubernetes'));
   assert.ok(p.includes('Optum'));
   assert.ok(p.length <= 850);
   assert.ok(buildVocabPrompt(undefined).length > 0);
-  assert.ok(buildVocabPrompt({ resumeText: 'Xyzzy '.repeat(4000) }).length <= 850);
+  assert.ok(buildVocabPrompt({ resumeText: 'Xyzzy '.repeat(4000), skills: { interview: true } }).length <= 850);
 });
 
 test('Deepgram accumulates is_final segments into one turn at speech_final', () => {

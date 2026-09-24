@@ -1,5 +1,19 @@
 /* Halyard — glassmorphism overlay. Tokens reconstructed from the Cluely screenshot. */
 
+/* Inter 4.1, bundled (SIL OFL 1.1, see fonts/OFL.txt). Local only: the overlay is
+   offline-first and the CSP allows fonts from 'self'. font-display: block so an
+   always-on-top panel never flashes a fallback face. */
+@font-face {
+  font-family: 'Inter';
+  src: url('fonts/InterVariable.woff2') format('woff2');
+  font-weight: 100 900; font-style: normal; font-display: block;
+}
+@font-face {
+  font-family: 'Inter';
+  src: url('fonts/InterVariable-Italic.woff2') format('woff2');
+  font-weight: 100 900; font-style: italic; font-display: block;
+}
+
 :root {
   --accent: #3C83F5;
   --accent-hi: #4A8DF7;
@@ -21,17 +35,19 @@
   --r-pill: 999px;
   --r-keycap: 6px;
 
-  --font: -apple-system, 'SF Pro Text', 'SF Pro Display', system-ui, 'Segoe UI', sans-serif;
+  --font: 'Inter', -apple-system, system-ui, 'Segoe UI', sans-serif;
   --mono: 'SF Mono', ui-monospace, 'JetBrains Mono', Menlo, monospace;
 }
 
 * { box-sizing: border-box; }
+button, input, textarea, select { font-feature-settings: inherit; }   /* UA styles reset it on controls */
 
 html, body {
   margin: 0;
   height: 100%;
   background: transparent;               /* Electron transparent window */
   font-family: var(--font);
+  font-feature-settings: 'cv11';          /* single-storey a: calmer on a moving backdrop */
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   cursor: default;
@@ -104,7 +120,7 @@ html, body {
 .tb-quit:hover { background: rgba(255,68,68,0.18); color: #ff6b6b; }
 
 /* ============================ Mic permission banner ============================ */
-#mic-perm-banner {
+#mic-perm-banner, #sys-audio-banner {
   display: none;
   margin: 8px 0 2px;
   padding: 12px 14px;
@@ -113,7 +129,7 @@ html, body {
   border: 1px solid rgba(255,170,50,0.30);
   animation: fadeUp 200ms ease both;
 }
-#mic-perm-banner.show { display: block; }
+#mic-perm-banner.show, #sys-audio-banner.show { display: block; }
 .mic-perm-text {
   color: #fde2a8;
   font-size: 13px;
@@ -184,7 +200,10 @@ button:focus { outline: none; }
 }
 .ai-text {
   color: var(--tx-1);
-  font-size: 20px; font-weight: 400; line-height: 1.5; letter-spacing: -0.01em;
+  /* Inter sets larger than SF at the same size, hence 19px. tnum lines up the
+     figures the brief is built around. */
+  font-size: 19px; font-weight: 450; line-height: 1.5; letter-spacing: -0.011em;
+  font-feature-settings: 'cv11', 'tnum';
   text-align: left; margin: 14px 0 2px;
   -webkit-user-select: text; user-select: text;
 }
@@ -483,9 +502,9 @@ button:focus { outline: none; }
 .s-close { border: none; background: var(--accent); color: #fff; font-weight: 600; font-size: 13px; padding: 6px 14px; border-radius: var(--r-pill); cursor: pointer; }
 
 /* Tab bar */
-.s-tabs { display: flex; gap: 4px; margin-bottom: 12px; flex-shrink: 0; overflow-x: auto; }
+.s-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; flex-shrink: 0; }   /* wraps: seven tabs with the interview skill on */
 .s-tab {
-  flex: 1; min-width: 72px; padding: 7px 4px; border-radius: var(--r-8);
+  flex: 1 0 auto; min-width: 72px; padding: 7px 10px; border-radius: var(--r-8);
   border: 1px solid rgba(255,255,255,0.10); background: rgba(255,255,255,0.03);
   color: var(--tx-mut); font-size: 12px; font-weight: 500; font-family: var(--font);
   cursor: pointer; transition: all 140ms ease; white-space: nowrap;
@@ -499,7 +518,7 @@ button:focus { outline: none; }
 
 /* Anker sync uses the same deep-blue working surfaces, with explicit focus. */
 [data-pane="anker"] { background: #071e30; border: 1px solid #365267; border-radius: 8px; padding: 14px; color: #e5edf3; }
-[data-pane="anker"] h2 { font-family: Georgia, serif; font-size: 22px; margin: 0 0 8px; }
+[data-pane="anker"] h2 { font-family: var(--font); font-size: 20px; font-weight: 600; letter-spacing: -0.011em; margin: 0 0 8px; }
 [data-pane="anker"] .s-help { margin-left: 0; color: #bacbd8; font-size: 12px; line-height: 1.6; }
 [data-pane="anker"] input.s-input { width: 100%; min-height: 44px; padding: 10px; color: #eef4f8; background: #102d43; border: 1px solid #587286; border-radius: 5px; user-select: text; }
 [data-pane="anker"] button { min-height: 44px; padding: 8px 12px; border: 1px solid #587286; border-radius: 5px; color: #eef4f8; background: #173c56; cursor: pointer; }
@@ -708,6 +727,7 @@ button:focus { outline: none; }
 
 /* Each transcript turn — clean, minimal */
 .ts-turn {
+  font-feature-settings: 'cv11', 'tnum';
   padding: 6px 10px;
   border-radius: 8px;
   font-size: 12.5px;
@@ -766,10 +786,7 @@ button:focus { outline: none; }
 /* The history sidebar is position:fixed at right:20px and 220px wide. In a 700px
    window the default 624px panel would sit underneath it, so narrow the panel and
    shift it left while the sidebar is open. */
-#panel-wrap.sidebar-open {
-  width: min(420px, 60vw);
-  transform: translateX(-120px);
-}
+/* (The floating history sidebar and its panel-squeezing hack were replaced by the Transcript tab, 2026-09-24.) */
 
 /* ============================ Transcript viewer ============================ */
 .transcript-wrap {
@@ -861,6 +878,24 @@ button:focus { outline: none; }
 @keyframes blink { 0%,50% { opacity: 1; } 50.01%,100% { opacity: 0; } }
 
 .hidden { display: none !important; }
+
+/* Archived features: hidden by default so nothing flashes before settings load.
+   renderer.js strips the attribute when the feature is un-archived in settings
+   (archivedFeatures.<name> = false). Hidden fields keep their values, so saving
+   settings never clears archived data. */
+[data-archived] { display: none !important; }
+
+/* Skill toggles (Settings → Style) */
+.s-skill { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-8);
+  border: 1px solid rgba(255,255,255,0.10); background: rgba(255,255,255,0.03);
+  color: var(--tx-mut); font-size: 12px; line-height: 1.5; cursor: pointer; }
+.s-skill strong { color: var(--tx-2); font-weight: 600; }
+.s-skill input { margin-top: 2px; accent-color: var(--accent); }
+.s-skills { display: flex; flex-direction: column; gap: 6px; }
+.s-skill-src { margin-left: 6px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--tx-mut); }
+.s-skill-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.s-skill-errors { color: #fca5a5; white-space: pre-line; }
+.s-skill-errors:empty { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   #panel, .user-bubble, .ai-text .w { animation: none !important; opacity: 1 !important; transform: none !important; }

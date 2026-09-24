@@ -5,36 +5,69 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:;" />
   <title>Halyard</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="glass.css" />
 </head>
 <body>
   <div id="app">
     <!-- Dedicated drag handle / top bar -->
-    <div id="toolbar" class="drag-handle">
-      <div class="drag-pill" title="Drag to move window">
-        <span class="drag-dots" aria-hidden="true"></span>
-        <span class="drag-label">Drag</span>
+    <div id="toolbar" class="drag-handle" role="toolbar" aria-label="Halyard">
+      <!-- Brand pill: the Halyard mark and name; opens the app menu. -->
+      <button class="tb-brand" id="brand-btn" aria-haspopup="menu" aria-expanded="false" title="Halyard menu">
+        <span class="tb-mark" aria-hidden="true"></span><span class="tb-name">Halyard</span><span class="chev" aria-hidden="true"></span>
+      </button>
+      <!-- Listening: one Listen button while idle; pause + stop while listening. -->
+      <div class="tb-capture">
+        <button class="tb-listen" id="stop-btn" title="Start listening"><span class="ic" aria-hidden="true"></span><span class="tb-listen-label">Listen</span></button>
+        <button class="tb-pause hidden" id="pause-btn" title="Pause listening (the call stays open)" aria-pressed="false"><span class="ic" aria-hidden="true"></span></button>
       </div>
-      <button class="tb-logo" id="logo-btn" title="Halyard"></button>
       <div class="tb-divider"></div>
-      <button class="tb-hide" id="hide-btn"><span class="chev"></span><span>Hide</span></button>
-      <div class="tb-divider"></div>
-      <button class="tb-stop" id="stop-btn" title="Start / stop listening"></button>
-      <div class="tb-divider"></div>
-      <button class="tb-quit" id="quit-btn" title="Quit Halyard (⌘⇧X)"></button>
+      <div class="tb-grip drag-handle" title="Drag to move" aria-hidden="true"><span class="drag-dots"></span></div>
+      <button class="tb-quit" id="quit-btn" title="Quit Halyard (⌘⇧X)" aria-label="Quit Halyard"></button>
+
+      <div id="brand-menu" class="tb-menu hidden" role="menu">
+        <button role="menuitem" id="hide-btn"><span class="ic"></span><span class="tb-menu-label">Hide panel</span><kbd>⌘⇧/</kbd></button>
+        <button role="menuitem" id="menu-guide"><span class="ic"></span><span class="tb-menu-label">Guide</span></button>
+        <button role="menuitem" id="menu-settings"><span class="ic"></span><span class="tb-menu-label">Settings</span><kbd>⌘,</kbd></button>
+        <div class="tb-menu-sep"></div>
+        <button role="menuitem" id="menu-quit"><span class="ic"></span><span class="tb-menu-label">Quit Halyard</span><kbd>⌘⇧X</kbd></button>
+      </div>
     </div>
 
     <!-- Main assistant panel -->
     <div id="panel-wrap">
       <span id="live-dot" class="off"></span>
-      <div id="stt-status" class="stt-status stt-disconnected" title="STT connection status">off</div>
       <div id="panel" class="glass no-drag">
+        <!-- Header: Chat | Transcript, and the transcription status. -->
+        <div id="panel-head">
+          <div class="p-tabs" role="tablist" aria-label="Panel view">
+            <button class="p-tab on" id="tab-chat" role="tab" aria-selected="true" aria-controls="messages">Chat</button>
+            <button class="p-tab" id="tab-transcript" role="tab" aria-selected="false" aria-controls="transcript-pane">Transcript<span class="p-tab-count" id="transcript-count"></span><span class="p-tab-dot" id="transcript-unread" aria-hidden="true"></span></button>
+          </div>
+          <div class="spacer"></div>
+          <!-- Mode: which kind of call this is. Switchable mid-call. -->
+          <div class="mode-wrap">
+            <button id="mode-btn" class="mode-pill" aria-haspopup="menu" aria-expanded="false" title="Call mode"><span class="ic" aria-hidden="true"></span><span id="mode-label">General</span><span class="chev" aria-hidden="true"></span></button>
+            <div id="mode-menu" class="tb-menu mode-menu hidden" role="menu" aria-label="Call mode"></div>
+          </div>
+          <div id="stt-status" class="stt-status stt-disconnected" title="Transcription status">off</div>
+        </div>
 
         <!-- Two-column layout: responses (left) + live transcript sidebar (right) -->
         <div id="panel-columns">
 
           <!-- Left column: AI responses -->
           <div id="panel-main">
-            <div id="messages"></div>
+            <div id="messages" role="tabpanel" aria-labelledby="tab-chat"></div>
+
+            <!-- Live transcript, in the panel (replaces the floating sidebar). -->
+            <div id="transcript-pane" class="hidden" role="tabpanel" aria-labelledby="tab-transcript">
+              <div id="ts-list" class="ts-list">
+                <div class="ts-placeholder">The conversation appears here while Halyard is listening.</div>
+              </div>
+              <div class="ts-footer">
+                <button class="ts-clear-btn" id="clear-transcript-btn" title="Clear the transcript">Clear transcript</button>
+              </div>
+            </div>
 
             <div id="action-row">
               <button class="act act-primary" data-mode="say"
@@ -71,15 +104,17 @@
                 <textarea id="input" rows="1" spellcheck="false"></textarea>
               </div>
               <div id="composer-bottom">
+                <button id="screen-toggle" class="smart-pill screen-pill" aria-pressed="true"><span class="ic"></span><span>Use Screen</span></button>
                 <button id="smart-toggle" class="smart-pill"><span class="ic"></span><span>Smart</span></button>
-                <button id="history-btn" class="history-btn" title="View conversation history"><span class="ic"></span></button>
                 <button id="more-btn" class="more-btn" title="Settings"></button>
                 <div class="spacer"></div>
                 <button id="send-btn" title="Send"></button>
               </div>
             </div>
 
-            <div id="prep-status" class="prep-status">
+            <!-- Archived 2026-09-23 with the rest of the interview-prep UI: hidden unless
+                 archivedFeatures.interviewPrep is false. See docs/liquid-glass-ui-2026-09-23.md §4.5. -->
+            <div id="prep-status" class="prep-status" data-archive-group="interview-prep" data-archived>
               <span class="prep-item" data-field="resume">📄 Resume</span>
               <span class="prep-item" data-field="jd">💼 JD</span>
               <span class="prep-item" data-field="stories">🎯 Stories</span>
@@ -91,19 +126,6 @@
       </div>
     </div>
 
-    <!-- Transcript history sidebar — floats OUTSIDE main panel, toggled by history button -->
-    <div id="transcript-sidebar" class="transcript-sidebar hidden">
-      <div class="ts-header">
-        <span class="ts-title">Conversation History</span>
-        <button class="ts-close-btn" id="close-sidebar-btn" title="Close history">✕</button>
-      </div>
-      <div id="ts-list" class="ts-list">
-        <div class="ts-placeholder">Conversation history will appear here when listening.</div>
-      </div>
-      <div class="ts-footer">
-        <button class="ts-clear-btn" id="clear-transcript-btn" title="Clear all history">Clear History</button>
-      </div>
-    </div>
   </div>
 
   <!-- Settings -->
@@ -119,10 +141,10 @@
         <button class="s-tab on" data-tab="keys">🔑 Keys</button>
         <button class="s-tab" data-tab="transcription">Audio</button>
         <button class="s-tab" data-tab="anker">Anker sync</button>
-        <button class="s-tab" data-tab="profile">📄 Profile</button>
-        <button class="s-tab" data-tab="prep">🎯 Interview Prep</button>
+        <button class="s-tab" data-tab="profile" data-archive-group="interview-prep" data-archived>📄 Profile</button>
+        <button class="s-tab" data-tab="prep" data-archive-group="interview-prep" data-archived>🎯 Interview Prep</button>
         <button class="s-tab" data-tab="style">✨ Style</button>
-        <button class="s-tab" data-tab="qa">💬 Q&amp;A</button>
+        <button class="s-tab" data-tab="qa" data-archive-group="interview-prep" data-archived>💬 Q&amp;A</button>
       </div>
 
       <!-- Tab: Keys -->
@@ -150,7 +172,7 @@
       </div>
       <div class="s-body s-tab-pane" data-pane="keys">
         <label class="s-label">Provider</label>
-        <div class="s-seg" id="provider-seg">
+        <div class="s-seg s-seg-wrap" id="provider-seg">
           <button data-provider="openai">OpenAI</button>
           <button data-provider="anthropic">Anthropic</button>
           <button data-provider="gemini">Gemini</button>
@@ -257,7 +279,7 @@
       </div>
 
       <!-- Tab: Profile -->
-      <div class="s-body s-tab-pane hidden" data-pane="profile">
+      <div class="s-body s-tab-pane hidden" data-pane="profile" data-archive-group="interview-prep" data-archived>
         <label class="s-label">Your resume <span class="s-hint">paste full resume, or import a PDF/DOCX</span></label>
         <div class="s-field s-upload"><span class="s-filename" id="resume-filename"></span><button class="s-upload-btn" id="upload-resume-btn">Import PDF/DOCX</button></div>
         <textarea id="resume-text" rows="7" spellcheck="false" placeholder="Paste your full resume here. Halyard will extract Name, Summary, Experience, Skills, Projects, and Education automatically."></textarea>
@@ -268,7 +290,7 @@
       </div>
 
       <!-- Tab: Interview Prep -->
-      <div class="s-body s-tab-pane hidden" data-pane="prep">
+      <div class="s-body s-tab-pane hidden" data-pane="prep" data-archive-group="interview-prep" data-archived>
         <label class="s-label">Your STAR stories <span class="s-hint">write 3–5 real behavioral stories — used for "tell me about a time…" questions</span></label>
         <textarea id="star-stories" rows="8" spellcheck="false" placeholder="Story 1: At [Company], we faced [situation]. I was responsible for [task]. I did [specific actions]. The result was [outcome with metrics if possible].&#10;&#10;Story 2: ..."></textarea>
 
@@ -283,7 +305,7 @@
       </div>
 
       <!-- Tab: Q&A -->
-      <div class="s-body s-tab-pane hidden" data-pane="qa">
+      <div class="s-body s-tab-pane hidden" data-pane="qa" data-archive-group="interview-prep" data-archived>
         <label class="s-label">Salary target <span class="s-hint">used when asked about compensation</span></label>
         <input id="salary-target" type="text" placeholder="e.g. $150k–$180k base + equity, open to discuss total comp" autocomplete="off" style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(0,0,0,0.25);color:#fff;font-size:13px;font-family:inherit;outline:none;" />
 
@@ -293,6 +315,21 @@
 
       <!-- Tab: Style -->
       <div class="s-body s-tab-pane hidden" data-pane="style">
+        <label class="s-label" for="glass-density">Glass <span class="s-hint">lower = more see-through while Halyard waits; answers always get a denser backing</span></label>
+        <div class="s-glass-row"><input id="glass-density" type="range" min="0" max="100" step="5" /><span id="glass-density-value"></span></div>
+        <label class="s-label">Live answers</label>
+        <label class="s-skill">
+          <input id="auto-answer" type="checkbox" />
+          <span><strong>Answer automatically</strong> — when the other side finishes a question and pauses, Halyard answers it without a click. Cancelled if they keep talking or you start answering.</span>
+        </label>
+        <label class="s-label">Skills <span class="s-hint">off = call intelligence for any conversation</span></label>
+        <div id="skills-list" class="s-skills"></div>
+        <div class="s-skill-actions">
+          <button id="skills-open-folder" class="s-action">Open skills folder</button>
+          <span class="s-note">Add a folder with a SKILL.md to create your own. Changes load when Settings reopens.</span>
+        </div>
+        <div id="skills-errors" class="s-note s-skill-errors"></div>
+
         <label class="s-label">AI rules <span class="s-hint">how the AI should write its responses</span></label>
         <textarea id="ai-rules" rows="10" spellcheck="false" maxlength="2000" placeholder="e.g.
 - Never use em-dashes.

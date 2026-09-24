@@ -38,7 +38,13 @@ const ARTIFACTS = new Set([
 
 function buildVocabPrompt(settings) {
   const s = settings || {};
-  const text = (s.resumeText || '') + ' ' + (s.jobDescription || '');
+  // Names and terms from the résumé and job description help the recogniser,
+  // but they are personal documents: they leave the machine only while the
+  // interview skill that owns them is on (the same rule as the prompts,
+  // src/skills.js). Before 2026-09-24 they went to every cloud transcription
+  // request.
+  const interview = !!(s.skills && s.skills.interview === true);
+  const text = interview ? (s.resumeText || '') + ' ' + (s.jobDescription || '') : '';
   const proper = Array.from(new Set(text.match(/\b([A-Z][a-zA-Z0-9+.#]{2,}|[A-Z]{2,6})\b/g) || []));
   let prompt = BASE_VOCAB + (proper.length ? ', ' + proper.slice(0, 60).join(', ') : '');
   if (prompt.length > 850) prompt = prompt.slice(0, 850);

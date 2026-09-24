@@ -91,3 +91,25 @@ test('bounds shutdown drain time before aborting an in-flight inference', async 
   assert.deepEqual(reportedErrors, []);
   assert.deepEqual(stopOptions, [{ force: true }]);
 });
+
+test('flushChannel releases a held partial utterance immediately and keeps the channel usable', async () => {
+  const { LocalWhisperTranscriber } = require('../src/local-whisper-transcriber');
+  const transcribed = [];
+  const stops = [];
+  const t = new LocalWhisperTranscriber({
+    sessionOptions: {},
+    sessionFactory: () => ({ start: async () => {}, stop: async () => {}, transcribe: async (pcm) => `len ${pcm.length}`, abortInferences() {} }),
+    segmenterFactory: ({ channel, onUtterance }) => ({
+      held: Buffer.alloc(3200),
+      push() {},
+      stop() { stops.push(channel); if (this.held) { onUtterance(channel, this.held); this.held = null; } },
+    }),
+    onTranscript: (channel, text) => transcribed.push([channel, text]),
+  });
+  await t.start();
+  t.flushChannel('them');
+  await t.queueTail;
+  assert.deepEqual(transcribed, [['them', 'len 3200']]);
+  assert.deepEqual(stops, ['them']);
+  t.flushChannel('nope'); // unknown channel is a no-op, not a throw
+});
