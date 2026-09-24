@@ -39,6 +39,7 @@ const BUILTIN = {
     base: 'interview',
     modes: null, // all of INTERVIEW_MODES
     context: ['resume', 'jobDescription', 'stories'],
+    notesFocus: 'Each question the interviewer asked, how it was answered and which story was used; concerns the interviewer signalled; what to follow up on or prepare for the next round.',
   },
 };
 
@@ -127,6 +128,33 @@ function listSkills() {
     .map(({ id, name, title, description, source, path, mode }) => ({ id, name, title, mode: mode || title, description, source, path: path || null }));
 }
 
+/** The mode a note is taken in: the active skill, or General. */
+function currentMode(settings) {
+  const skill = activeSkill(settings);
+  return skill ? { id: skill.id, label: skill.mode || skill.title } : { id: 'general', label: 'General' };
+}
+
+const GENERAL_NOTES_FOCUS = 'Topics discussed; figures, names and dates exactly as said; decisions; commitments with owners and dates; questions left open.';
+
+/**
+ * What the notetaker needs to know about the mode a note was taken in: what to
+ * pull out of the call, and the mode's Prep notes. The Prep notes are the
+ * user's pre-call material, so they are framed as a spelling and name
+ * reference only — a note must say what was said, not what was planned.
+ */
+function notesContextFor(settings, modeId) {
+  const skill = modeId && modeId !== 'general' ? allSkills().find((s) => s.id === modeId) || null : null;
+  const label = skill ? skill.mode || skill.title : 'General';
+  const focus = (skill && skill.notesFocus) || GENERAL_NOTES_FOCUS;
+  const prep = modeContextFor(settings, skill);
+  const notes = prep.context
+    ? '\n\n=== Pre-call notes (spelling and name reference only) ===\n' +
+      'Use these only to spell names, companies and terms correctly. Never add a fact, figure or commitment to the notes unless it appears in the transcript.\n' +
+      prep.context.split('\n').slice(2).join('\n')
+    : '';
+  return `Call type: ${label}.\nIn this kind of call, pay particular attention to: ${focus}${notes}`;
+}
+
 /** The active skill, or null for plain call intelligence. */
 function activeSkill(settings) {
   const on = (settings && settings.skills) || {};
@@ -191,6 +219,8 @@ module.exports = {
   reloadSkills,
   listSkills,
   activeSkill,
+  currentMode,
+  notesContextFor,
   resolveAction,
   get loadErrors() { return loadErrors.slice(); },
 };

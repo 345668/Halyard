@@ -51,7 +51,13 @@ const { captureScreenshot } = require('./src/screen');
 const { createSTT, looksLikeHallucination } = require('./src/stt');
 const { parseDocumentFile } = require('./src/resume');
 const { createLLM } = require('./src/llm');
-const { resolveAction, configureSkillRoots, reloadSkills } = require('./src/skills');
+const { resolveAction, configureSkillRoots, reloadSkills, currentMode, notesContextFor } = require('./src/skills');
+// Notetaker: docs/notetaker-glass-2026-09-25.md.
+const { createNotebook, exportMarkdown, exportHtml } = require('./src/notebook');
+const { generateNotes } = require('./src/note-generation');
+const { createCaptureOwnership } = require('./src/capture-ownership');
+const { createNotetakerSession } = require('./src/notetaker-session');
+const { catalog: practiceCatalog, getPractice, generatePractice } = require('./src/practice-source');
 const { rms16 } = require('./src/wav');
 const { createEchoFilter } = require('./src/echo-filter');
 const { createRepeatFilter } = require('./src/repeat-filter');
@@ -161,7 +167,15 @@ let flushTimer = null;
 let whisperModelManager = null;
 let localWhisperTranscriber = null;
 let activeWhisperModelId = null;
-let desiredCaptureState = false;
+// One audio pipeline, two consumers: the copilot ('core', the Listen button)
+// and the notetaker. Audio starts with the first owner and stops with the
+// last; releasing one never stops the other.
+const captureOwners = createCaptureOwnership({ setCapturing, publish: (owners) => publishOwners(owners) });
+let notebook = null;
+let notetaker = null;
+let notebookWindow = null;
+let notebookQuitReady = false;
+let noteAiBusy = false;
 let captureTransition = Promise.resolve(false);
 
 // -------- streaming STT state --------
@@ -190,6 +204,12 @@ const ringBuffers = {
 };
 
 function pushTranscript(turn) {
+  // The notetaker first, and inside try: a notebook failure must never break
+  // the copilot's transcript path.
+  try { notetaker?.append(turn); } catch { /* the session records its own error */ }
+  // A notes-only session stops here. Its speech never reaches the copilot's
+  // context, the rolling brief, Anker sync or auto-answer.
+  if (!captureOwners.accepts('core')) return false;
   const line = `${turn.channel === 'you' ? 'You' : 'Other participant'}: ${turn.text}\n`;
   // Never drops: a line that would exceed the cap starts a new segment.
   const appended = ankerCapture?.append(line);
@@ -217,7 +237,19 @@ const briefFolder = createBriefFolder({
   onError: (message) => console.log('[brief] fold failed', message),
 });
 
-function send(channel, data) { if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
+const CORE_ONLY_CHANNELS = new Set(['transcript', 'stt:final', 'stt:interim']);
+function send(channel, data) {
+  if (CORE_ONLY_CHANNELS.has(channel) && !captureOwners.accepts('core')) return;
+  if (channel === 'capture:state') {
+    const owners = captureOwners.snapshot();
+    data = { ...data, coreActive: owners.core, notesActive: owners.notetaker };
+  }
+  if (win && !win.isDestroyed()) win.webContents.send(channel, data);
+}
+function publishOwners(owners) {
+  const value = { core: owners.core, notetaker: owners.notetaker, active: owners.active };
+  for (const w of [win, notebookWindow]) if (w && !w.isDestroyed()) w.webContents.send('capture:owners', value);
+}
 
 function getWhisperRuntime() {
   return locateWhisperRuntime({
@@ -276,7 +308,7 @@ function publishTranscript(channel, text) {
 function wordCount(text) { return String(text || '').split(/\s+/).filter(Boolean).length; }
 
 function commitTurn(turn) {
-  pushTranscript(turn);
+  if (pushTranscript(turn) === false) return;
   send('transcript', turn);
   send('stt:final', { channel: turn.channel, text: turn.text });
 }
@@ -612,7 +644,7 @@ function initStreamingSTT() {
     const sttInstance = createStreamingSTT(settings, channel, {
       onTranscript: (ch, text) => {
         const turn = { channel: ch, text, ts: Date.now() };
-        pushTranscript(turn);
+        if (pushTranscript(turn) === false) return;
         send('transcript', turn);
         send('stt:final', { channel: ch, text });
       },
@@ -712,7 +744,6 @@ async function setCapturing(active) {
         return true;
       } catch (error) {
         state.capturing = false;
-        desiredCaptureState = false;
         if (error.code === 'STARTUP_CANCELLED') {
           send('stt:status', { provider: 'local', status: 'off' });
           send('capture:state', { active: false, streaming: false, mode: 'local' });
@@ -945,15 +976,16 @@ ipcMain.handle('skills:open-folder', async () => {
 });
 ipcMain.handle('settings:get', () => store.getSettings());
 ipcMain.handle('settings:set', (_e, patch) => { sttDisabled = false; return store.setSettings(patch); });
+// Listen toggles the copilot's lease on the shared pipeline. Resolves to
+// whether the copilot is listening, not whether audio is on: a notes session
+// can keep audio running after Listen stops.
 ipcMain.handle('capture:toggle', () => {
-  const targetState = !desiredCaptureState;
-  desiredCaptureState = targetState;
-  if (!targetState && !state.capturing && localWhisperTranscriber) {
+  captureTransition = captureOwners.toggle('core').then((owners) => owners.core);
+  // Stopping while the local model is still starting cancels the start — but
+  // only when no other owner still wants audio.
+  if (!captureOwners.requested().active && !state.capturing && localWhisperTranscriber) {
     localWhisperTranscriber.forceStop().catch(() => {});
   }
-  captureTransition = captureTransition
-    .catch(() => state.capturing)
-    .then(() => setCapturing(targetState));
   return captureTransition;
 });
 // Pause keeps the capture open and drops audio until resumed. The segmenters
@@ -973,6 +1005,8 @@ ipcMain.handle('capture:pause', (_e, paused) => {
 });
 ipcMain.handle('capture:state', () => ({
   active: state.capturing,
+  coreActive: captureOwners.snapshot().core,
+  notesActive: captureOwners.snapshot().notetaker,
   paused: state.paused,
   audio: audioMeterReport(),
   // Turns dropped as speaker bleed. Reported rather than merely logged: a
@@ -1065,7 +1099,7 @@ for (const [channel, handler] of Object.entries({
     };
   },
   'anker:queue': async input => {
-    await captureTransition;
+    await captureTransition.catch(() => {});
     if (state.capturing || state.transcribing.you || state.transcribing.them) throw new Error('Stop listening and wait for transcription before queueing this capture.');
     ankerCapture.flush();
     const snap = ankerCapture.snapshot();
@@ -1086,6 +1120,146 @@ for (const [channel, handler] of Object.entries({
   'anker:upload': () => ankerSync.upload(),
   'anker:remove': id => ankerSync.remove(id),
 })) ipcMain.handle(channel, (event, input) => { requireAnkerSender(event); return handler(input); });
+
+// -------- notetaker --------
+// docs/notetaker-glass-2026-09-25.md. The main process owns the notebook, the
+// provider calls and every file path; the notebook window's preload exposes
+// only these channels (notebook-preload.js).
+function requireNotesSender(event, { overlay = true } = {}) {
+  const allowed = [notebookWindow, overlay ? win : null];
+  const owner = allowed.find((w) => w && !w.isDestroyed() && event.sender === w.webContents && event.senderFrame === w.webContents.mainFrame);
+  if (!owner) throw new Error('Notes are only available in Halyard.');
+  if (!notebook || !notetaker) throw new Error('Notes are not ready yet.');
+}
+function publishNoteSession(status) {
+  for (const w of [win, notebookWindow]) if (w && !w.isDestroyed()) w.webContents.send('notes:session-state', status);
+}
+function openNotebookWindow(selectId) {
+  if (notebookWindow && !notebookWindow.isDestroyed()) {
+    if (isMac && app.dock) app.dock.show();
+    notebookWindow.show();
+    notebookWindow.focus();
+    if (selectId) notebookWindow.webContents.send('notes:select', selectId);
+    return;
+  }
+  notebookWindow = new BrowserWindow({
+    width: 1080, height: 760, minWidth: 720, minHeight: 520,
+    title: 'Halyard Notes', show: false,
+    // The same material as the overlay: macOS vibrancy behind glass cards.
+    ...(isMac
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 20 }, vibrancy: 'under-window', visualEffectState: 'active', backgroundColor: '#00000000' }
+      : { backgroundColor: '#f2f2f5' }),
+    webPreferences: { preload: path.join(__dirname, 'notebook-preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  // Notes are call content: kept out of screenshots and shares like the overlay.
+  if (!process.env.HALYARD_NO_PROTECT && WIN_SUPPORTS_CONTENT_PROTECTION) notebookWindow.setContentProtection(true);
+  notebookWindow.loadFile(path.join(__dirname, 'renderer', 'notebook.html'));
+  notebookWindow.once('ready-to-show', () => {
+    // Halyard runs without a Dock icon; while the notebook is open it is an
+    // ordinary window and should be reachable with ⌘-Tab.
+    if (isMac && app.dock) app.dock.show();
+    notebookWindow.show();
+    if (selectId) notebookWindow.webContents.send('notes:select', selectId);
+  });
+  // Closing asks the page to save first; it calls notes:hide when done.
+  notebookWindow.on('close', (event) => {
+    if (notebookQuitReady) return;
+    event.preventDefault();
+    notebookWindow.webContents.send('notes:close-request', { quit: false });
+  });
+  notebookWindow.on('closed', () => { notebookWindow = null; });
+  notebookWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  notebookWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+}
+function hideNotebookWindow() {
+  notebookWindow?.hide();
+  if (isMac && app.dock) app.dock.hide();
+}
+function noteForAi(input) {
+  if (noteAiBusy) throw new Error('An AI request for your notes is already running.');
+  const note = notebook.get(input?.id);
+  if (notetaker.owns(note.id)) throw new Error('Finish the live session before generating.');
+  if (note.revision !== input.revision) throw new Error('Save the latest changes first.');
+  return note;
+}
+for (const [channel, handler, options] of [
+  ['notes:list', (query) => notebook.list(query)],
+  ['notes:get', (id) => notebook.get(id)],
+  ['notes:save', (input) => {
+    if (input?.id && notetaker.owns(input.id)) throw new Error('Finish the live session before editing its notes.');
+    // The session controller owns the lifecycle, never the page.
+    return notebook.save({ ...input, sessionState: 'ready' });
+  }],
+  ['notes:catalog', () => practiceCatalog()],
+  ['notes:modes', () => currentMode(store.getSettings())],
+  ['notes:session-status', () => notetaker.status()],
+  ['notes:session-toggle', async (enabled) => {
+    // Loopback audio lives in the overlay; ask it to (re)connect. From the
+    // overlay's own menu this is a no-op, it already started it on the click.
+    if (enabled === true) send('notes:audio-request', {});
+    return notetaker.setEnabled(enabled === true);
+  }],
+  ['notes:session-finish', () => notetaker.finish()],
+  ['notes:open', (selectId) => { openNotebookWindow(typeof selectId === 'string' ? selectId : null); return true; }],
+  ['notes:hide', (quitting) => {
+    if (quitting === true) { notebookQuitReady = true; notebookWindow?.destroy(); app.quit(); return true; }
+    hideNotebookWindow();
+    return true;
+  }, { overlay: false }],
+  // Save the current call's transcript as a note without stopping listening.
+  // Reads the capture buffer, which holds the whole call rather than the last
+  // 200 turns the copilot keeps in memory.
+  ['notes:from-live', () => {
+    ankerCapture.flush();
+    const snap = ankerCapture.snapshot();
+    if (snap.recoveryError) throw new Error(snap.recoveryError);
+    const text = [...snap.segments.map((p) => p.text), snap.text].join('');
+    if (!text.trim()) throw new Error('Nothing has been transcribed yet. Listen to a call first.');
+    const mode = currentMode(store.getSettings());
+    const note = notebook.save({ title: `${mode.id === 'general' ? 'Call' : mode.label} · ${new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`, transcript: text, workflow: 'meeting', mode: mode.id, modeLabel: mode.label });
+    return { id: note.id, title: note.title, characters: text.length };
+  }],
+  ['notes:generate', async (input) => {
+    const note = noteForAi(input);
+    noteAiBusy = true;
+    try {
+      const settings = store.getSettings();
+      return await generateNotes(createLLM(settings), note.transcript, notesContextFor(settings, note.mode));
+    } finally { noteAiBusy = false; }
+  }, { overlay: false }],
+  ['notes:practice', async (input) => {
+    const note = noteForAi(input);
+    if (note.workflow !== 'technical-practice') throw new Error('Choose the practice workflow first.');
+    noteAiBusy = true;
+    try { return await generatePractice(createLLM(store.getSettings()), { id: note.practiceId, attempt: note.practiceAttempt, mode: input.mode }); }
+    finally { noteAiBusy = false; }
+  }, { overlay: false }],
+  ['notes:open-source', (id) => shell.openExternal(getPractice(id).url), { overlay: false }],
+  ['notes:delete', async (input) => {
+    const note = notebook.get(input?.id);
+    if (notetaker.owns(note.id)) throw new Error('Finish the live session before deleting it.');
+    const result = await dialog.showMessageBox(notebookWindow || win, { type: 'question', buttons: ['Cancel', 'Delete'], defaultId: 0, cancelId: 0, message: `Delete “${note.title}”?`, detail: 'This removes the note from this computer. Captures and anything already sent to Anker are unchanged.' });
+    return result.response === 1 ? notebook.remove(note.id, input.revision) : { removed: false };
+  }, { overlay: false }],
+  ['notes:export', async (input) => {
+    const note = notebook.get(input?.id);
+    if (notetaker.owns(note.id)) throw new Error('Finish the live session before exporting.');
+    if (note.revision !== input.revision) throw new Error('Save the latest changes before exporting.');
+    if (!['md', 'txt', 'pdf'].includes(input.format)) throw new Error('Choose Markdown, text or PDF.');
+    const result = await dialog.showSaveDialog(notebookWindow || win, { defaultPath: `${note.title.replace(/[^\w ·-]/g, '').slice(0, 80) || 'notes'}.${input.format}`, filters: [{ name: 'Notes', extensions: [input.format] }] });
+    if (result.canceled || !result.filePath) return { cancelled: true };
+    let data = exportMarkdown(note);
+    if (input.format === 'pdf') {
+      const printWindow = new BrowserWindow({ show: false, webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true, javascript: false } });
+      try {
+        await printWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(exportHtml(note)));
+        data = await printWindow.webContents.printToPDF({ printBackground: true, pageSize: 'A4' });
+      } finally { printWindow.destroy(); }
+    }
+    fs.writeFileSync(result.filePath, data, { mode: 0o600 });
+    return { exported: true };
+  }, { overlay: false }],
+]) ipcMain.handle(channel, (event, input) => { requireNotesSender(event, options); return handler(input); });
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text, { useScreen: payload.useScreen }));
 // Audio-path counters. The renderer cannot be instrumented from outside —
 // window.halyard is a frozen contextBridge object — so the only honest place to
@@ -1463,6 +1637,8 @@ function createPermissionsWindow() {
 
 // -------- launch (called after permissions are confirmed) --------
 function launchApp() {
+  notebook = createNotebook({ file: path.join(app.getPath('userData'), 'notebook.enc'), safeStorage });
+  notetaker = createNotetakerSession({ notebook, capture: captureOwners, publish: publishNoteSession, mode: () => currentMode(store.getSettings()) });
   ankerSync = createAnkerSync({ file: path.join(app.getPath('userData'), 'anker-sync.enc'), safeStorage });
   ankerCapture = createCaptureBuffer({ file: path.join(app.getPath('userData'), 'capture.enc'), safeStorage, maxChars: MAX_TRANSCRIPT });
   if (isMac && app.dock) app.dock.hide();
@@ -1545,6 +1721,16 @@ app.whenReady().then(async () => {
 
   launchApp();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+// An open notebook saves before the app quits. The page answers with
+// notes:hide(true); if it cannot within a few seconds, quit anyway rather than
+// leave Halyard unquittable.
+app.on('before-quit', (event) => {
+  if (notebookQuitReady || !notebookWindow || notebookWindow.isDestroyed() || !notebookWindow.isVisible()) return;
+  event.preventDefault();
+  notebookWindow.webContents.send('notes:close-request', { quit: true });
+  setTimeout(() => { if (!notebookQuitReady) { notebookQuitReady = true; notebookWindow?.destroy(); app.quit(); } }, 4000);
 });
 
 app.on('will-quit', () => {

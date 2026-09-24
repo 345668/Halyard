@@ -6,6 +6,7 @@ halyard:
   replaces: interview
   mode: "Job interview"
   order: 10
+  notesFocus: "Each question the interviewer asked, how it was answered and which story was used; concerns the interviewer signalled; what to follow up on or prepare for the next round."
   modes: [assist, say, followup, recap, ask, answerThis]
   context: [resume, jobDescription, stories]
   maxTokens: { say: 700, answerThis: 700, assist: 700 }

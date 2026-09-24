@@ -18,6 +18,8 @@
 //     mode: "Sales call"         short label in the mode switcher (default: the # title)
 //     order: 20                  position in the mode switcher (lower first)
 //     answerLength: short | long spoken-answer length for call-based skills
+//     notesFocus: "…"            what the notetaker should pull out of a call
+//                                in this mode (one line; see src/skills.js)
 //
 // Next to SKILL.md, two optional files are loaded with the skill:
 //   stories.md — a story bank (interview)
@@ -103,6 +105,7 @@ function validateSkill(meta, body) {
   const h = meta.halyard || {};
   if (h.base && !['interview', 'call'].includes(h.base)) errors.push('halyard.base must be "interview" or "call"');
   if (h.answerLength && !['short', 'long'].includes(h.answerLength)) errors.push('halyard.answerLength must be "short" or "long"');
+  if (h.notesFocus !== undefined && (typeof h.notesFocus !== 'string' || h.notesFocus.length > 600)) errors.push('halyard.notesFocus must be text of at most 600 characters');
   if (h.order !== undefined && !Number.isFinite(h.order)) errors.push('halyard.order must be a number');
   for (const mode of [].concat(h.modes || [])) if (!KNOWN_MODES.includes(mode)) errors.push(`halyard.modes: unknown action "${mode}"`);
   for (const field of [].concat(h.context || [])) if (!KNOWN_CONTEXT.includes(field)) errors.push(`halyard.context: unknown field "${field}"`);
@@ -137,6 +140,7 @@ function loadSkillDir(dir, source) {
     mode: typeof h.mode === 'string' && h.mode.trim() ? h.mode.trim() : null,
     order: Number.isFinite(h.order) ? h.order : 100,
     answerLength: h.answerLength || null,
+    notesFocus: typeof h.notesFocus === 'string' && h.notesFocus.trim() ? h.notesFocus.trim() : null,
     base: h.base || 'call',
     modes: h.modes ? [].concat(h.modes) : KNOWN_MODES.slice(),
     context: [].concat(h.context || []),

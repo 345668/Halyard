@@ -5,6 +5,7 @@ halyard:
   base: call
   mode: "Sales call"
   order: 20
+  notesFocus: "The buyer's pain points and goals in their words; objections and how they were handled; pricing, budget and timeline; who decides and how; agreed next steps with owners."
   answerLength: short
   maxTokens: { say: 360, answerThis: 360, assist: 420 }
 ---

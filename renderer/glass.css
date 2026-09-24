@@ -401,3 +401,29 @@ button:focus { outline: none; }
   .glass, #toolbar, .transcript-sidebar, .act, #send-btn, #action-row, #composer-bottom { transition: none !important; }
   .act:hover { transform: none; }
 }
+
+/* ---- notetaker in the overlay (docs/notetaker-glass-2026-09-25.md) ---- */
+.tb-notes {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 9px;
+  border: 0; border-radius: 999px !important; cursor: pointer;
+  background: rgba(255, 255, 255, 0.10) !important; color: #fff; font: 600 12px var(--font);
+  -webkit-app-region: no-drag;
+}
+.tb-notes.hidden { display: none; }
+.tb-notes:hover { background: rgba(255, 255, 255, 0.18) !important; }
+.tb-notes-dot { width: 7px; height: 7px; border-radius: 50%; background: #ff5a5a; box-shadow: 0 0 0 3px rgba(255, 90, 90, 0.22); animation: notesPulse 1.6s ease-in-out infinite; }
+@keyframes notesPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+.tb-notes.paused .tb-notes-dot { background: #facc15; box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.22); animation: none; }
+.tb-menu-state { font: 600 11px var(--font); padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,0.10); color: rgba(255,255,255,0.7); }
+#menu-take-notes[aria-pressed="true"] .tb-menu-state { background: rgba(255, 90, 90, 0.28); color: #fff; }
+#transcript-pane .ts-footer { align-items: center; gap: 8px; }
+.ts-notes-status { flex: 1; min-width: 0; font: 500 12px var(--font); color: rgba(255,255,255,0.78); text-shadow: var(--halo); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ts-notes-status button { all: unset; cursor: pointer; text-decoration: underline; color: #fff; }
+#transcript-pane .ts-save-notes {
+  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 5px 12px; border-radius: 999px;
+  border: 0; cursor: pointer; font: 600 12px var(--font); color: #fff;
+  background: linear-gradient(180deg, rgba(90, 155, 255, 0.55), rgba(60, 131, 245, 0.45)); box-shadow: inset 0 1px 0 rgba(255,255,255,0.35);
+}
+#transcript-pane .ts-save-notes .ic { display: inline-flex; }
+#transcript-pane .ts-save-notes:disabled { opacity: 0.55; cursor: progress; }
+#transcript-pane .ts-clear-btn { flex-shrink: 0; }

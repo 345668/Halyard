@@ -5,6 +5,7 @@ halyard:
   base: call
   mode: "Investor call · VC"
   order: 40
+  notesFocus: "Metrics and claims the founder stated, verbatim; round terms and use of funds; risks and weak answers; diligence items still open; the investor's next step and deadline."
   answerLength: short
   maxTokens: { say: 360, answerThis: 360, assist: 480, recap: 700 }
 ---

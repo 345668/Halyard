@@ -144,6 +144,48 @@ async function run() {
     assert((await calls('quit')).length === 2, 'quit not called twice');
   });
 
+  // ── notetaker in the overlay (docs/notetaker-glass-2026-09-25.md) ──────
+  await test('brand menu: Notes opens the notebook window', async () => {
+    await click('#brand-btn'); await click('#menu-notes');
+    eq(await calls('notesOpen'), [null], 'notesOpen');
+  });
+  await test('brand menu: Take notes starts a session from the click, shows the Notes pill, then pauses', async () => {
+    const shares = (await calls('getDisplayMedia')).length;
+    await click('#brand-btn'); await click('#menu-take-notes');
+    assert(await until(async () => (await calls('notesSessionToggle')).length === 1), 'session not toggled');
+    eq(await calls('notesSessionToggle'), [true], 'toggle on');
+    assert((await calls('getDisplayMedia')).length > shares, 'meeting audio was not requested from the click');
+    assert(await visible('#notes-pill'), 'Notes pill not shown while taking notes');
+    eq(await js(`return $('#take-notes-state').textContent;`), 'On', 'menu state');
+    await click('#brand-btn'); await click('#menu-take-notes');
+    assert(await until(async () => (await calls('notesSessionToggle')).length === 2), 'second toggle');
+    eq((await calls('notesSessionToggle'))[1], false, 'toggle off');
+    assert(await js(`return $('#notes-pill').classList.contains('paused');`), 'pill should show paused');
+    await click('#notes-pill');
+    eq((await calls('notesOpen')).pop(), 'n1', 'pill opens the session note');
+    await js(`window.__ui.handlers['notes:session-state']({ active: false, noteId: null, phase: 'idle', characters: 0 });`);
+    assert(!(await visible('#notes-pill')), 'pill should hide when no session');
+  });
+  await test('a notes-only session keeps Listen idle; Listen joining later shows as listening', async () => {
+    await js(`window.__ui.handlers['capture:state']({ active: true, coreActive: false, notesActive: true, mode: 'local' });`);
+    assert(!(await js(`return $('#stop-btn').classList.contains('active');`)), 'Listen should stay idle for notes-only audio');
+    assert(!(await visible('#pause-btn')), 'no pause button for notes-only audio');
+    await js(`window.__ui.handlers['capture:owners']({ core: true, notetaker: true, active: true });`);
+    assert(await js(`return $('#stop-btn').classList.contains('active');`), 'Listen should show listening once the copilot joins');
+    await js(`window.__ui.handlers['capture:owners']({ core: false, notetaker: true, active: true });`);
+    assert(!(await js(`return $('#stop-btn').classList.contains('active');`)), 'Listen idle again');
+    await js(`window.__ui.handlers['capture:state']({ active: false, coreActive: false, notesActive: false });`);
+  });
+  await test('Transcript tab: Save to Notes saves the call so far and links to it', async () => {
+    await click('#tab-transcript');
+    await click('#save-to-notes-btn');
+    eq((await calls('notesFromLive')).length, 1, 'notesFromLive');
+    assert(/Saved/.test(await js(`return $('#ts-notes-status').textContent;`)), 'no confirmation');
+    await click('#ts-notes-status button');
+    eq((await calls('notesOpen')).pop(), 'saved-1', 'Open goes to the saved note');
+    await click('#tab-chat');
+  });
+
   // ── panel ───────────────────────────────────────────────────────────────
   await test('Chat | Transcript tabs switch the view', async () => {
     await click('#tab-transcript');
@@ -252,6 +294,101 @@ app.whenReady().then(async () => {
     eq(r.bad, [], 'permission-window controls swallowed by a drag region');
     assert(r.gripDraggable, 'the card must still move the window');
   });
+
+  // ── the notebook window ─────────────────────────────────────────────────
+  // Real notebook/session modules behind a stub bridge (stub-notebook-preload.js).
+  win = new BrowserWindow({
+    show: false, width: 1080, height: 760, transparent: true,
+    webPreferences: { preload: path.join(__dirname, 'stub-notebook-preload.js'), contextIsolation: false, sandbox: false },
+  });
+  const nbErrors = [];
+  win.webContents.on('console-message', (e) => { if (/Uncaught|TypeError|ReferenceError/.test(e.message || '')) nbErrors.push(e.message); });
+  await win.loadFile(path.join(ROOT, 'renderer', 'notebook.html'));
+  await wait(800);
+  const nbCalls = (name) => js(`return window.__nb.calls.filter(c => c.name === ${JSON.stringify(name)}).map(c => c.args ?? null);`);
+  const setField = (sel, value) => js(`const e = $(${JSON.stringify(sel)}); e.focus(); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('input', { bubbles: true }));`);
+  const notes = () => js(`return window.__nb.notebook.list('');`);
+
+  await test('notebook: opens on the empty view with no notes', async () => {
+    assert(await visible('#empty'), 'empty view not shown');
+    assert(!(await visible('#editor')), 'editor shown without a note');
+  });
+  await test('notebook: no clickable control sits in a drag region', async () => {
+    const r = await js(DRAG_AUDIT.replace("const grip = document.querySelector('.tb-grip');", "const grip = document.querySelector('.nb-side-bar');"));
+    eq(r.bad, [], 'notebook controls swallowed by a drag region');
+    assert(r.gripDraggable, 'the title bar area must still drag the window');
+  });
+  await test('notebook: New note, edit, Save persists it and lists it', async () => {
+    await click('#new-btn');
+    assert(await visible('#editor'), 'editor not shown');
+    eq(await js(`return $('#mode-chip').textContent;`), 'Sales call', 'new note takes the current mode');
+    await setField('#title', 'Pricing follow-up');
+    await setField('#note-summary', 'They want a pilot.');
+    await setField('#note-actionItems', '- Send the pilot terms\n\n');
+    eq(await js(`return $('#save').textContent;`), 'Save changes', 'unsaved state');
+    await click('#save');
+    const list = await notes();
+    eq(list.length, 1, 'notes saved'); eq(list[0].title, 'Pricing follow-up', 'title');
+    const saved = await js(`return window.__nb.notebook.get(${JSON.stringify(list[0].id)});`);
+    eq(saved.actionItems, ['Send the pilot terms'], 'bullets trimmed');
+    eq(saved.mode, 'sales-call', 'mode stored');
+    assert(await until(() => js(`return document.querySelectorAll('.note-row').length === 1;`)), 'row not listed');
+  });
+  await test('notebook: Take notes collects live turns into a read-only note; Finish makes it editable', async () => {
+    await click('#session-toggle');
+    assert(await until(() => js(`return $('#session').dataset.phase === 'recording';`)), 'session not recording');
+    assert(await js(`return $('#title').disabled && !$('#live-banner').hidden;`), 'live note should be read-only');
+    assert(await js(`return $('#save').disabled && $('#generate').disabled;`), 'save/draft disabled while live');
+    await js(`window.__nb.session.append({ channel: 'them', text: 'Budget is approved for Q4.' }); window.__nb.session.append({ channel: 'you', text: 'Great, I will send terms.' });`);
+    assert(await until(() => js(`return /Budget is approved/.test($('#note-transcript').value);`)), 'live transcript not shown');
+    assert(/characters so far/.test(await js(`return $('#session-detail').textContent;`)), 'no live count');
+    await click('#session-finish');
+    assert(await until(() => js(`return $('#session').dataset.phase === 'idle' && !$('#title').disabled;`)), 'not editable after finish');
+    eq(await js(`return window.__nb.audio;`), [true, false], 'audio acquired once and released');
+    assert(/^Sales call · /.test(await js(`return $('#title').value;`)), 'session note titled with the mode');
+  });
+  await test('notebook: Draft with AI fills the editor unsaved; Save keeps it', async () => {
+    await click('#generate');
+    assert(await until(async () => (await nbCalls('notesGenerate')).length === 1), 'generate not called');
+    eq(await js(`return $('#note-summary').value;`), 'Start in October if legal signs by the 15th.', 'draft summary');
+    eq(await js(`return $('#save').textContent;`), 'Save draft', 'draft is unsaved');
+    await click('#save');
+    const id = await js(`return window.__nb.notebook.list('')[0].id;`);
+    eq((await js(`return window.__nb.notebook.get(${JSON.stringify(id)});`)).actionItems, ['Legal to sign · by the 15th'], 'draft saved');
+  });
+  await test('notebook: search and the Practice filter narrow the list', async () => {
+    await setField('#search', 'pricing');
+    assert(await until(() => js(`return document.querySelectorAll('.note-row').length === 1;`)), 'search did not filter');
+    await setField('#search', '');
+    await click('#filter-practice');
+    assert(await until(() => js(`return document.querySelectorAll('.note-row').length === 0 && /practice/i.test($('#list').textContent);`)), 'practice filter');
+    await click('#filter-all');
+    assert(await until(() => js(`return document.querySelectorAll('.note-row').length === 2;`)), 'all filter');
+  });
+  await test('notebook: Save current call creates a note in the current mode', async () => {
+    await click('#import-live');
+    assert(await until(async () => (await notes()).length === 3), 'no note from the live call');
+    eq(await js(`return $('#mode-chip').textContent;`), 'Sales call', 'mode chip');
+    assert(/legal signs/.test(await js(`return $('#note-transcript').value;`)), 'live transcript not imported');
+  });
+  await test('notebook: Export sends the chosen format; Delete removes the note', async () => {
+    await js(`$('#format').value = 'pdf';`);
+    await click('#export');
+    eq((await nbCalls('notesExport')).pop().format, 'pdf', 'export format');
+    await click('#delete');
+    assert(await until(async () => (await notes()).length === 2), 'not deleted');
+    assert(await visible('#empty'), 'empty view after delete');
+  });
+  await test('notebook: Esc saves and hides the window', async () => {
+    await click('.note-row');
+    await setField('#note-followUp', 'Who signs for legal?');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    assert(await until(async () => (await nbCalls('notesHide')).length === 1), 'not hidden');
+    const all = await js(`return window.__nb.notebook.list('').map(n => window.__nb.notebook.get(n.id));`);
+    assert(all.some((n) => n.followUp.includes('Who signs for legal?')), 'Esc did not save first');
+  });
+  await test('notebook: logged no uncaught errors', async () => eq(nbErrors, [], 'console errors'));
 
   let failed = 0;
   for (const r of results) {

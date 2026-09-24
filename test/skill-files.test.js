@@ -86,3 +86,15 @@ test('loading: user folder overrides the app by id; invalid skills are reported,
   assert.equal(errors.length, 1);
   assert.match(errors[0], /broken[\\/]SKILL\.md: .*lowercase/);
 });
+
+test('halyard.notesFocus is read as one line of text and validated', () => {
+  const withFocus = GOOD.replace('  base: call\n', '  base: call\n  notesFocus: "Objections, pricing, next steps"\n');
+  const root = tempRoot({ pitch: { 'SKILL.md': withFocus } });
+  const { skills, errors } = loadSkillFiles([{ dir: root, source: 'user' }]);
+  assert.deepEqual(errors, []);
+  assert.equal(skills[0].notesFocus, 'Objections, pricing, next steps');
+  const { meta, body } = parseSkillMarkdown(GOOD.replace('  base: call\n', '  base: call\n  notesFocus: 42\n'));
+  assert.match(validateSkill(meta, body).join(), /notesFocus/);
+  const plain = loadSkillFiles([{ dir: tempRoot({ pitch: { 'SKILL.md': GOOD } }), source: 'user' }]);
+  assert.equal(plain.skills[0].notesFocus, null);
+});

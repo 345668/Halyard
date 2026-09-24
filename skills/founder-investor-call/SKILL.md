@@ -5,6 +5,7 @@ halyard:
   base: call
   mode: "Investor call · Founder"
   order: 30
+  notesFocus: "Every question and concern the investor raised; metrics and claims the founder stated; materials the investor asked for; terms or round details discussed; the agreed next step."
   answerLength: long
   maxTokens: { say: 520, answerThis: 520, assist: 520 }
 ---
