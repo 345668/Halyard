@@ -176,3 +176,13 @@ test('the bundled whisper runtime lands where the packaged app looks for it', ()
   });
   assert.equal(asked, '/tmp/out/mac-arm64/Halyard.app/Contents/Resources');
 });
+
+// The files list is an allowlist; a preload missing from it only fails at
+// launch of the packaged app, when that window opens with no bridge.
+test('every preload main.js loads is shipped in the packaged app', () => {
+  const config = require('../electron-builder.cjs');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const preloads = [...main.matchAll(/preload:\s*path\.join\(__dirname,\s*'([^']+)'\)/g)].map((m) => m[1]);
+  assert.ok(preloads.includes('notebook-preload.js'), 'expected the notebook preload to be found');
+  for (const file of preloads) assert.ok(config.files.includes(file), `${file} is not in electron-builder files`);
+});

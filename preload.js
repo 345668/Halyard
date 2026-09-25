@@ -47,13 +47,20 @@ contextBridge.exposeInMainWorld('halyard', {
   appLinkRevoke: (callerId) => ipcRenderer.invoke('applink:revoke', callerId),
   appLinkConsentRespond: (id, allowed) => ipcRenderer.send('applink:consent-response', { id, allowed }),
   pickProfileDocument: () => ipcRenderer.invoke('profile:pickDocument'),
+  // Notetaker (docs/notetaker-glass-2026-09-25.md): the overlay can open the
+  // notebook, run a session and save the current call; editing happens in the
+  // notebook window, which has its own narrower preload.
+  notesOpen: (selectId) => ipcRenderer.invoke('notes:open', selectId),
+  notesSessionStatus: () => ipcRenderer.invoke('notes:session-status'),
+  notesSessionToggle: (enabled) => ipcRenderer.invoke('notes:session-toggle', enabled === true),
+  notesFromLive: () => ipcRenderer.invoke('notes:from-live'),
   quit: () => ipcRenderer.send('app:quit'),
   permissionsCheck: () => ipcRenderer.invoke('permissions:check'),
   permissionsRequest: () => ipcRenderer.invoke('permissions:request'),
   permissionsContinue: () => ipcRenderer.send('permissions:continue'),
   log: (msg) => ipcRenderer.send('log', msg),
   on: (channel, cb) => {
-    const allowed = ['capture:state', 'llm:start', 'llm:token', 'llm:done', 'llm:error', 'status', 'transcript', 'stt:interim', 'stt:final', 'stt:status', 'vad:state', 'applink:consent-request', 'hide:toggle', 'whisper:download-progress', 'whisper:models-changed', 'sysaudio:silent'];
+    const allowed = ['capture:state', 'llm:start', 'llm:token', 'llm:done', 'llm:error', 'status', 'transcript', 'stt:interim', 'stt:final', 'stt:status', 'vad:state', 'applink:consent-request', 'hide:toggle', 'whisper:download-progress', 'whisper:models-changed', 'sysaudio:silent', 'capture:owners', 'notes:session-state', 'notes:audio-request'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, data) => cb(data));
   }

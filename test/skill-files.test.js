@@ -37,7 +37,7 @@ test('the shipped interview skill parses and validates', () => {
   assert.equal(meta.name, 'interview-coaching');
   assert.equal(meta.halyard.replaces, 'interview');
   assert.deepEqual(meta.halyard.modes, ['assist', 'say', 'followup', 'recap', 'ask', 'answerThis']);
-  assert.deepEqual(meta.halyard.maxTokens, { say: 700, answerThis: 700, assist: 700 });
+  assert.deepEqual(meta.halyard.maxTokens, { say: 700, answerThis: 700, assist: 700, recap: 700 });
 });
 
 test('frontmatter: scalars, lists, inline maps and nested blocks', () => {
@@ -85,4 +85,55 @@ test('loading: user folder overrides the app by id; invalid skills are reported,
   assert.match(skills[0].stories, /Story one/);
   assert.equal(errors.length, 1);
   assert.match(errors[0], /broken[\\/]SKILL\.md: .*lowercase/);
+});
+
+test('halyard.notesFocus is read as one line of text and validated', () => {
+  const withFocus = GOOD.replace('  base: call\n', '  base: call\n  notesFocus: "Objections, pricing, next steps"\n');
+  const root = tempRoot({ pitch: { 'SKILL.md': withFocus } });
+  const { skills, errors } = loadSkillFiles([{ dir: root, source: 'user' }]);
+  assert.deepEqual(errors, []);
+  assert.equal(skills[0].notesFocus, 'Objections, pricing, next steps');
+  const { meta, body } = parseSkillMarkdown(GOOD.replace('  base: call\n', '  base: call\n  notesFocus: 42\n'));
+  assert.match(validateSkill(meta, body).join(), /notesFocus/);
+  const plain = loadSkillFiles([{ dir: tempRoot({ pitch: { 'SKILL.md': GOOD } }), source: 'user' }]);
+  assert.equal(plain.skills[0].notesFocus, null);
+});
+
+// ── action sections (docs/skills-playbooks-and-notes-2026-09-25.md) ──────────
+const { splitActionSections, bodyFor, SECTION_ACTIONS } = require('../src/skill-files');
+
+test('action sections: shared body goes everywhere, a section only to its actions', () => {
+  const body = '# T\n\nShared rule.\n\n## Action: say, answerThis\nSAY_ONLY\n\n## Principles\nMore shared.\n\n## Action: recap\nRECAP_ONLY';
+  const { shared, sections, errors } = splitActionSections(body);
+  assert.deepEqual(errors, []);
+  assert.match(shared, /Shared rule[\s\S]*More shared/, 'a plain ## heading ends an action section');
+  assert.doesNotMatch(shared, /SAY_ONLY|RECAP_ONLY/);
+  const skill = { body, shared, sections };
+  assert.match(bodyFor(skill, 'say'), /SAY_ONLY/);
+  assert.match(bodyFor(skill, 'answerThis'), /SAY_ONLY/);
+  assert.doesNotMatch(bodyFor(skill, 'say'), /RECAP_ONLY/);
+  assert.match(bodyFor(skill, 'recap'), /RECAP_ONLY/);
+  assert.doesNotMatch(bodyFor(skill, 'followup'), /SAY_ONLY|RECAP_ONLY/);
+  assert.match(bodyFor(skill, 'followup'), /Shared rule/);
+});
+
+test('an unknown action section is a validation error', () => {
+  const { meta, body } = parseSkillMarkdown(GOOD + '\n\n## Action: dance\nNo.');
+  assert.match(validateSkill(meta, body).join(), /unknown action section "dance"/);
+});
+
+test('every shipped skill is a full playbook: a section for each action, a Prep hint, a notes focus', () => {
+  const { skills, errors } = loadSkillFiles([{ dir: path.join(__dirname, '..', 'skills'), source: 'app' }]);
+  assert.deepEqual(errors, []);
+  assert.equal(skills.length, 4);
+  for (const skill of skills) {
+    const covered = new Set(skill.sections.flatMap((s) => s.actions));
+    for (const action of ['say', 'answerThis', 'assist', 'followup', 'recap', 'prep', 'notes', 'email']) {
+      assert.ok(covered.has(action), `${skill.name} has no "## Action: ${action}" section`);
+    }
+    assert.ok(skill.prepHint && skill.prepHint.length > 40, `${skill.name} has no prepHint`);
+    assert.ok(skill.notesFocus, `${skill.name} has no notesFocus`);
+    assert.match(bodyFor(skill, 'email'), /Subject:/, `${skill.name} email section asks for a subject line`);
+  }
+  assert.ok(SECTION_ACTIONS.includes('email'));
 });

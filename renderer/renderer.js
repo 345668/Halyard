@@ -13,6 +13,9 @@
   $('#hide-btn .ic').innerHTML = icon('eye-off', { size: 15 });
   $('#menu-guide .ic').innerHTML = icon('book-open', { size: 15 });
   $('#menu-settings .ic').innerHTML = icon('settings', { size: 15 });
+  $('#menu-notes .ic').innerHTML = icon('notebook-pen', { size: 15 });
+  $('#menu-take-notes .ic').innerHTML = icon('circle-dot', { size: 15 });
+  $('#save-to-notes-btn .ic').innerHTML = icon('file-down', { size: 13 });
   $('#menu-quit .ic').innerHTML = icon('power', { size: 15 });
   $('#quit-btn').innerHTML = icon('x', { size: 14 });
   // The button was drawn but never wired: the handler added with it in
@@ -639,13 +642,14 @@
     if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
   });
   $('#menu-settings').addEventListener('click', () => { closeBrandMenu(); openSettings(); });
-  $('#menu-quit').addEventListener('click', () => halyard.quit());
+  $('#menu-quit').addEventListener('click', () => { closeBrandMenu(); halyard.quit(); });
 
   // ---- listen / pause / stop ----
   // Idle: one "Listen" button. Listening: the same button becomes stop, and a
   // pause button appears. Pause keeps the capture (and its permissions) open
   // and drops audio in main until resumed.
   let capturePaused = false;
+  let audioOn = false; // audio pipeline on, for the copilot or for notes
   function renderCaptureControls(active) {
     const btn = $('#stop-btn');
     btn.querySelector('.ic').innerHTML = icon(active ? 'stop-square' : 'mic', { size: active ? 13 : 15 });
@@ -923,7 +927,7 @@
     if (stream !== sysStream) return; // a stream we already replaced or stopped
     halyard.log('system audio: loopback track ended by the system; meeting audio is no longer captured');
     stopSystemAudio();
-    if ($('#stop-btn').classList.contains('active')) showSystemAudioBanner('stopped');
+    if (audioOn) showSystemAudioBanner('stopped');
   }
 
   // Reconnecting needs getDisplayMedia, which needs a real click — so it is a
@@ -1082,10 +1086,14 @@
     const e = prepEntry();
     $('#prep-filled').classList.toggle('show', !!((e.notes || '').trim() || (e.instructions || '').trim()));
   }
+  const PREP_NOTES_PLACEHOLDER = $('#prep-notes').placeholder;
   function loadPrep() {
     const e = prepEntry();
     $('#prep-mode-name').textContent = $('#mode-label') ? $('#mode-label').textContent : 'General';
     $('#prep-notes').value = e.notes || '';
+    // Each mode says what is worth pasting for it (halyard.prepHint).
+    const mode = modeList.find((m) => m.id === prepModeId());
+    $('#prep-notes').placeholder = (mode && mode.prepHint) || PREP_NOTES_PLACEHOLDER;
     $('#prep-instructions').value = e.instructions || '';
     $('#prep-saved').textContent = '';
     renderPrepCounts();
@@ -1302,12 +1310,13 @@
   }
 
   // ---- events from main --------------------------------------------------
-  halyard.on('capture:state', ({ active, streaming, mode }) => {
-    renderCaptureControls(active);
-    setLiveDotState(active ? 'idle' : 'off');
-    $('#stop-btn').classList.toggle('active', active);
-    // FIX #4: Add .listening class to composer when capture is active
-    composer.classList.toggle('listening', active);
+  // Two things are tracked separately since the notetaker shares the audio
+  // pipeline: whether audio is on at all (mic, meeting audio, banners) and
+  // whether the copilot is listening (the Listen button, auto-answer). A
+  // notes-only session has audio on and the copilot off.
+  halyard.on('capture:state', ({ active, streaming, mode, coreActive }) => {
+    audioOn = active;
+    renderCopilotListening(coreActive === undefined ? active : coreActive);
     // Update history button to show active state when listening
     const historyBtn = document.getElementById('history-btn');
     if (historyBtn) {
@@ -1346,6 +1355,78 @@
       updateSttStatus({ active, streaming });
     }
   });
+
+  function renderCopilotListening(on) {
+    // Pause lives in main and holds the shared pipeline. Stopping Listen while
+    // paused must not leave a notes session deaf.
+    if (!on && capturePaused) setPaused(false);
+    renderCaptureControls(on);
+    setLiveDotState(on ? 'idle' : 'off');
+    $('#stop-btn').classList.toggle('active', on);
+    composer.classList.toggle('listening', on);
+  }
+  // Listen can start or stop while audio stays on for notes, which sends no
+  // capture:state; ownership changes arrive here instead.
+  halyard.on('capture:owners', ({ core }) => renderCopilotListening(core));
+
+  // ---- notetaker (docs/notetaker-glass-2026-09-25.md) ----
+  // The overlay starts a session, shows that one is running, and saves the
+  // call so far; reading and editing notes happens in the notebook window.
+  let notesSession = { active: false, noteId: null, phase: 'idle' };
+  function renderNotesSession(status) {
+    notesSession = status || notesSession;
+    const collecting = notesSession.phase === 'recording';
+    const open = notesSession.phase === 'recording' || notesSession.phase === 'paused';
+    const pill = $('#notes-pill');
+    pill.classList.toggle('hidden', !open);
+    pill.classList.toggle('paused', !collecting);
+    pill.title = collecting ? 'Taking notes · open the notebook' : 'Notes paused · open the notebook';
+    pill.setAttribute('aria-label', pill.title);
+    $('#menu-take-notes').setAttribute('aria-pressed', String(collecting));
+    $('#menu-take-notes .tb-menu-label').textContent = collecting ? 'Pause notes' : open ? 'Resume notes' : 'Take notes';
+    $('#take-notes-state').textContent = collecting ? 'On' : open ? 'Paused' : 'Off';
+    if (notesSession.error) showStatus(notesSession.error);
+  }
+  let notesBusy = false;
+  $('#menu-take-notes').addEventListener('click', async () => {
+    closeBrandMenu();
+    if (notesBusy) return;
+    notesBusy = true;
+    const turningOn = !notesSession.active;
+    try {
+      // From this click, like Listen: meeting audio wants a fresh gesture.
+      if (turningOn) { try { await startSystemAudio(); } catch (_) { /* the banner explains */ } }
+      renderNotesSession(await halyard.notesSessionToggle(turningOn));
+    } catch (e) {
+      showStatus(cleanIpcError(e, 'Notes could not start.'));
+      if (turningOn && !audioOn) stopSystemAudio();
+    } finally { notesBusy = false; }
+  });
+  $('#menu-notes').addEventListener('click', () => { closeBrandMenu(); halyard.notesOpen().catch(() => showStatus('The notebook could not open.')); });
+  $('#notes-pill').addEventListener('click', () => { halyard.notesOpen(notesSession.noteId || undefined).catch(() => {}); });
+  halyard.on('notes:session-state', renderNotesSession);
+  // A session started from the notebook window: try to bring meeting audio up
+  // here. If macOS wants a click, the meeting-audio banner offers Reconnect.
+  halyard.on('notes:audio-request', () => { startSystemAudio().catch(() => {}); });
+  $('#save-to-notes-btn').addEventListener('click', async () => {
+    const btn = $('#save-to-notes-btn');
+    const out = $('#ts-notes-status');
+    btn.disabled = true;
+    try {
+      const saved = await halyard.notesFromLive();
+      out.replaceChildren(document.createTextNode(`Saved “${saved.title}” · `));
+      const open = document.createElement('button');
+      open.textContent = 'Open';
+      open.addEventListener('click', () => halyard.notesOpen(saved.id).catch(() => {}));
+      out.append(open);
+    } catch (e) {
+      out.textContent = cleanIpcError(e, 'Could not save to Notes.');
+    } finally { btn.disabled = false; }
+  });
+  function cleanIpcError(e, fallback) {
+    return String((e && e.message) || fallback).replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, '') || fallback;
+  }
+  halyard.notesSessionStatus().then(renderNotesSession).catch(() => {});
 
   // ---- real-time transcript display (interim + final) ----
   let interimEl = null;
@@ -1438,7 +1519,7 @@
   });
   halyard.on('sysaudio:silent', ({ seconds, kind }) => {
     halyard.log(`system audio: ${kind || 'silent'} stream reported (${seconds}s, shared ${sysSurface || 'unknown'})`);
-    if ($('#stop-btn').classList.contains('active')) showSystemAudioBanner(kind === 'stalled' ? 'stalled' : 'silent', seconds);
+    if (audioOn) showSystemAudioBanner(kind === 'stalled' ? 'stalled' : 'silent', seconds);
   });
   halyard.on('vad:state', ({ channel, speaking }) => {
     // They kept talking: the question is not finished yet. The next transcript
@@ -2277,9 +2358,11 @@
     }
 
     const st = await halyard.captureState();
-    $('#live-dot').classList.toggle('off', !st.active);
-    $('#stop-btn').classList.toggle('active', st.active);
-    renderCaptureControls(st.active);
+    audioOn = !!st.active;
+    const copilot = st.coreActive === undefined ? !!st.active : !!st.coreActive;
+    $('#live-dot').classList.toggle('off', !copilot);
+    $('#stop-btn').classList.toggle('active', copilot);
+    renderCaptureControls(copilot);
     if (!settings.onboarded) showOnboard();
   })();
 })();

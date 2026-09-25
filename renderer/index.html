@@ -19,6 +19,8 @@
       <div class="tb-capture">
         <button class="tb-listen" id="stop-btn" title="Start listening"><span class="ic" aria-hidden="true"></span><span class="tb-listen-label">Listen</span></button>
         <button class="tb-pause hidden" id="pause-btn" title="Pause listening (the call stays open)" aria-pressed="false"><span class="ic" aria-hidden="true"></span></button>
+        <!-- Shown while the notetaker collects: the honest indicator, and the way to the notebook. -->
+        <button class="tb-notes hidden" id="notes-pill" title="Taking notes · open the notebook" aria-label="Taking notes · open the notebook"><span class="tb-notes-dot" aria-hidden="true"></span><span>Notes</span></button>
       </div>
       <div class="tb-divider"></div>
       <div class="tb-grip drag-handle" title="Drag to move" aria-hidden="true"><span class="drag-dots"></span></div>
@@ -26,6 +28,9 @@
 
       <div id="brand-menu" class="tb-menu hidden" role="menu">
         <button role="menuitem" id="hide-btn"><span class="ic"></span><span class="tb-menu-label">Hide panel</span><kbd>⌘⇧/</kbd></button>
+        <button role="menuitem" id="menu-notes"><span class="ic"></span><span class="tb-menu-label">Notes</span></button>
+        <button role="menuitem" id="menu-take-notes" aria-pressed="false"><span class="ic"></span><span class="tb-menu-label">Take notes</span><span class="tb-menu-state" id="take-notes-state">Off</span></button>
+        <div class="tb-menu-sep"></div>
         <button role="menuitem" id="menu-guide"><span class="ic"></span><span class="tb-menu-label">Guide</span></button>
         <button role="menuitem" id="menu-settings"><span class="ic"></span><span class="tb-menu-label">Settings</span><kbd>⌘,</kbd></button>
         <div class="tb-menu-sep"></div>
@@ -81,6 +86,8 @@
                 <div class="ts-placeholder">The conversation appears here while Halyard is listening.</div>
               </div>
               <div class="ts-footer">
+                <span class="ts-notes-status" id="ts-notes-status" role="status" aria-live="polite"></span>
+                <button class="ts-save-notes" id="save-to-notes-btn" title="Save the call so far to your notebook (listening continues)"><span class="ic" aria-hidden="true"></span>Save to Notes</button>
                 <button class="ts-clear-btn" id="clear-transcript-btn" title="Clear the transcript">Clear transcript</button>
               </div>
             </div>

@@ -169,7 +169,7 @@ test('switching mode takes effect on the next action', () => {
     const s = settings({ 'sales-call': true });
     assert.match(resolveAction(s, 'recap', transcript).def.buildSystem(null, ''), /Sales call/);
     s.skills = { 'sales-call': false, 'vc-investor-call': true };
-    assert.match(resolveAction(s, 'recap', transcript).def.buildSystem(null, ''), /investment memo/);
+    assert.match(resolveAction(s, 'recap', transcript).def.buildSystem(null, ''), /investment-memo style/);
     s.skills = { 'vc-investor-call': false };
     assert.equal(resolveAction(s, 'recap', transcript).def, CALL_MODES.recap, 'General');
   } finally { configureSkillRoots([]); }
@@ -208,7 +208,8 @@ test('prep: a structured brief in every mode, with the mode playbook when there 
     assert.match(sys, /never invent facts/);
     assert.doesNotMatch(general.def.build({ transcript: [] }), /Reply with ONLY the exact words/, 'a brief, not spoken words');
     const vc = resolveAction(settings({ 'vc-investor-call': true }), 'prep', []);
-    assert.match(vc.def.buildSystem(null, ''), /investment memo/, 'VC playbook shapes the brief');
+    assert.match(vc.def.buildSystem(null, ''), /Thesis fit/, 'VC playbook shapes the brief');
+    assert.doesNotMatch(vc.def.buildSystem(null, ''), /investment-memo style/, 'but not with the recap section');
     const interview = resolveAction(settings({ interview: true }), 'prep', []);
     assert.ok(interview.def.buildSystem(interview.context, ''), 'interview prep builds');
   } finally { configureSkillRoots([]); }
@@ -219,4 +220,35 @@ test('pasted context is capped so a huge paste cannot crowd out the call', () =>
   const r = modeContextFor({ modeContext: { general: { notes: 'x'.repeat(50000), instructions: 'y'.repeat(5000) } } }, null);
   assert.ok(r.context.length < MODE_NOTES_LIMIT + 300);
   assert.equal(r.instructions.length, MODE_INSTRUCTIONS_LIMIT);
+});
+
+test('in a mode, an action gets its own section and a task line that defers to it', () => {
+  configureSkillRoots([{ dir: path.join(__dirname, '..', 'skills'), source: 'app' }]);
+  try {
+    const s = settings({ 'sales-call': true });
+    const recap = resolveAction(s, 'recap', transcript).def.buildSystem(null, '');
+    assert.match(recap, /MEDDICC fields known/, 'recap section present');
+    assert.match(recap, /in the format described above/, 'task defers to the section');
+    assert.doesNotMatch(recap, /topics, key figures verbatim/, 'no competing format');
+    assert.doesNotMatch(recap, /Write the seller's next words/, "say's section does not leak into recap");
+    const say = resolveAction(s, 'say', transcript).def.buildSystem(null, '');
+    assert.match(say, /Write the seller's next words/);
+    assert.doesNotMatch(say, /Subject:/, 'email section stays with the notetaker');
+    assert.match(say, /MEDDICC/, 'shared playbook reaches every action');
+  } finally { configureSkillRoots([]); }
+});
+
+test('the notetaker gets the mode notes and email sections, not the live-coaching body', () => {
+  configureSkillRoots([{ dir: path.join(__dirname, '..', 'skills'), source: 'app' }]);
+  try {
+    const { notesContextFor, emailContextFor } = require('../src/skills');
+    const notes = notesContextFor({}, 'vc-investor-call');
+    assert.match(notes, /claim, unverified/);
+    assert.doesNotMatch(notes, /Write the investor's next words/);
+    const email = emailContextFor('founder-investor-call');
+    assert.match(email, /Subject:/);
+    assert.match(email, /Investor call · Founder/);
+    assert.match(emailContextFor('general'), /Under 150 words/);
+    assert.equal(listSkills().find((x) => x.id === 'sales-call').prepHint.startsWith('The account'), true);
+  } finally { configureSkillRoots([]); }
 });

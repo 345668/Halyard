@@ -39,16 +39,16 @@ function parseNotes(text) {
   let cur = null;
   const buckets = { summary: [], keyPoints: [], decisions: [], actionItems: [], followUp: [] };
   for (const raw of lines) {
-    const line = raw.trim();
+    const line = raw.trim().replace(/^#{1,6}\s+/, '').replace(/^\*\*(.*?)\*\*:?$/, '$1');
     const matched = HEADERS.find(([, re]) => re.test(line));
     if (matched) { cur = matched[0]; continue; }
     if (!cur) continue;
-    if (!line) { cur = null; continue; } // blank line ends a section
+    if (!line) continue; // spacing inside a section is not a new section
     buckets[cur].push(line);
   }
   for (const [k, arr] of Object.entries(buckets)) {
     if (k === 'summary') { out.summary = arr.join(' ').trim(); continue; }
-    out[k] = arr.map((l) => l.replace(/^[-*•]\s*/, '').replace(/^\[[ x]\]\s*/, '').replace(/^[0-9]+[.)]\s*/, '').trim()).filter(Boolean);
+    out[k] = [...new Set(arr.map((l) => l.replace(/^[-*•]\s*/, '').replace(/^\[[ x]\]\s*/, '').replace(/^[0-9]+[.)]\s*/, '').trim()).filter(Boolean))];
   }
 
   // If the model didn't use any heading and nothing was captured, fall back.

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" />
+  <title>Halyard Notes</title>
+  <link rel="stylesheet" href="notebook.css" />
+</head>
+<body>
+  <div class="nb">
+    <!-- Sidebar: every note, newest first. -->
+    <aside class="nb-side" aria-label="Notes">
+      <div class="nb-side-bar drag">
+        <button class="icon-btn" id="new-btn" title="New note (⌘N)" aria-label="New note"><span class="ic" aria-hidden="true"></span></button>
+      </div>
+      <div class="nb-brand"><span class="nb-mark" aria-hidden="true"></span><h1>Notes</h1></div>
+      <label class="nb-search"><span class="ic" aria-hidden="true"></span><span class="sr-only">Search notes</span><input id="search" type="search" placeholder="Search" autocomplete="off" /></label>
+      <div class="nb-filters" role="tablist" aria-label="Show">
+        <button role="tab" id="filter-all" data-filter="all" aria-selected="true">All</button>
+        <button role="tab" id="filter-meeting" data-filter="meeting" aria-selected="false">Calls</button>
+        <button role="tab" id="filter-practice" data-filter="technical-practice" aria-selected="false">Practice</button>
+      </div>
+      <div id="list" class="nb-list" role="list"></div>
+      <div class="nb-side-foot">
+        <button class="btn btn-quiet" id="import-live" title="Save the current call's transcript as a new note"><span class="ic" aria-hidden="true"></span>Save current call</button>
+      </div>
+    </aside>
+
+    <main class="nb-main">
+      <!-- The live session, always in reach: start, pause, finish. -->
+      <header class="nb-top drag">
+        <div class="session" id="session" data-phase="idle">
+          <span class="session-dot" aria-hidden="true"></span>
+          <div class="session-text">
+            <strong id="session-label">Notetaker off</strong>
+            <span id="session-detail">Collects the call's transcript into a note. Halyard keeps working either way.</span>
+          </div>
+          <button class="btn btn-rec" id="session-toggle" role="switch" aria-checked="false">Take notes</button>
+          <label class="auto-draft" title="When a session finishes, draft the notes with AI straight away (you still review before saving)"><input type="checkbox" id="auto-draft" checked /> Draft on finish</label>
+          <button class="btn" id="session-finish" disabled>Finish</button>
+        </div>
+        <div class="nb-top-actions">
+          <button class="btn btn-ai" id="generate" title="Draft the summary, decisions and actions from the transcript"><span class="ic" aria-hidden="true"></span>Draft with AI</button>
+          <button class="btn btn-primary" id="save" title="Save (⌘S)">Save</button>
+        </div>
+      </header>
+
+      <div class="nb-scroll" id="scroll">
+        <div class="nb-empty" id="empty" hidden>
+          <span class="nb-empty-mark" aria-hidden="true"></span>
+          <h2>No note open</h2>
+          <p>Take notes during a call, save the current call, or start a blank note.</p>
+          <div class="nb-empty-actions">
+            <button class="btn btn-rec" id="empty-take">Take notes</button>
+            <button class="btn" id="empty-new">New note</button>
+          </div>
+        </div>
+
+        <form id="editor" autocomplete="off">
+          <div class="nb-title-row">
+            <label class="sr-only" for="title">Title</label>
+            <input id="title" class="nb-title" maxlength="200" placeholder="Untitled call" />
+          </div>
+          <div class="nb-meta">
+            <span class="chip" id="mode-chip" title="The call mode this note was taken in">General</span>
+            <label class="sr-only" for="workflow">Kind of note</label>
+            <select id="workflow" class="chip-select">
+              <option value="meeting">Call notes</option>
+              <option value="technical-practice">Technical practice</option>
+            </select>
+            <span class="nb-updated" id="updated"></span>
+          </div>
+          <p class="nb-banner" id="live-banner" hidden>Live session. The transcript fills in as the call goes; finish the session to edit or draft notes.</p>
+
+          <section class="card" id="practice" hidden aria-label="Technical practice">
+            <div class="card-head"><h2>Practice problem</h2><button type="button" class="link" id="practice-source">Open source</button></div>
+            <label class="sr-only" for="practice-problem">Problem</label>
+            <select id="practice-problem" class="field"></select>
+            <p class="practice-question" id="practice-question"></p>
+            <label class="field-label" for="practice-attempt">Your approach or code</label>
+            <textarea id="practice-attempt" class="field mono" rows="7" maxlength="20000" placeholder="Work through it, explain your reasoning, list edge cases."></textarea>
+            <div class="row">
+              <button type="button" class="btn" id="practice-hint">Hint</button>
+              <button type="button" class="btn" id="practice-review">Review my attempt</button>
+              <button type="button" class="btn" id="practice-walkthrough">Explain the reference</button>
+            </div>
+            <label class="field-label" for="practice-feedback">Feedback</label>
+            <textarea id="practice-feedback" class="field" rows="6" maxlength="40000" placeholder="Feedback appears here for you to review and save."></textarea>
+            <p class="fine" id="practice-citation"></p>
+            <p class="fine">Sends only this attempt and the cited reference, never your calls. Code is reviewed, not run. Source: Hoanh An, hoanhan101/algo, MIT.</p>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><h2>Summary</h2></div>
+            <label class="sr-only" for="note-summary">Summary</label>
+            <textarea id="note-summary" class="field bare" rows="3" maxlength="20000" placeholder="What mattered in this conversation?"></textarea>
+          </section>
+
+          <div class="grid">
+            <section class="card"><div class="card-head"><h2>Key points</h2></div><label class="sr-only" for="note-keyPoints">Key points</label><textarea id="note-keyPoints" class="field bare list" rows="5" placeholder="One per line"></textarea></section>
+            <section class="card"><div class="card-head"><h2>Decisions</h2></div><label class="sr-only" for="note-decisions">Decisions</label><textarea id="note-decisions" class="field bare list" rows="5" placeholder="Only what was agreed"></textarea></section>
+            <section class="card"><div class="card-head"><h2>Action items</h2></div><label class="sr-only" for="note-actionItems">Action items</label><textarea id="note-actionItems" class="field bare list" rows="5" placeholder="Action · owner · date"></textarea></section>
+            <section class="card"><div class="card-head"><h2>Open questions</h2></div><label class="sr-only" for="note-followUp">Open questions and follow-up</label><textarea id="note-followUp" class="field bare list" rows="5" placeholder="What still needs an answer"></textarea></section>
+          </div>
+
+          <section class="card" id="figures-card" hidden aria-label="Key figures">
+            <div class="card-head"><h2>Key figures</h2><span class="fine">Found in the transcript, with what was said</span></div>
+            <ul class="figures" id="figures"></ul>
+          </section>
+
+          <section class="card" id="email-card" aria-label="Follow-up email">
+            <div class="card-head"><h2>Follow-up email</h2>
+              <div class="row tight">
+                <button type="button" class="btn btn-ai small" id="email-draft"><span class="ic" aria-hidden="true"></span>Draft email</button>
+                <button type="button" class="btn small" id="email-copy">Copy</button>
+              </div>
+            </div>
+            <label class="sr-only" for="note-email">Follow-up email</label>
+            <textarea id="note-email" class="field bare" rows="4" maxlength="10000" placeholder="Draft a follow-up from these notes, shaped by the call type. It's never sent — review, copy and send it yourself."></textarea>
+          </section>
+
+          <details class="card" id="transcript-card">
+            <summary><h2>Transcript</h2><span class="count" id="transcript-count"></span></summary>
+            <label class="sr-only" for="note-transcript">Transcript</label>
+            <textarea id="note-transcript" class="field mono" rows="12" maxlength="1000000" placeholder="Paste a transcript, or take notes during a call."></textarea>
+          </details>
+        </form>
+      </div>
+
+      <footer class="nb-foot">
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+        <label class="sr-only" for="format">Export format</label>
+        <select id="format" class="chip-select">
+          <option value="md">Markdown</option>
+          <option value="txt">Plain text</option>
+          <option value="pdf">PDF</option>
+        </select>
+        <button class="btn" id="copy-md" title="Copy the whole note as Markdown">Copy</button>
+        <button class="btn" id="export">Export</button>
+        <button class="btn btn-danger" id="delete">Delete</button>
+      </footer>
+    </main>
+  </div>
+  <script src="icons.js"></script>
+  <script src="notebook.js"></script>
+</body>
+</html>
