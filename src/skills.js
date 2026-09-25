@@ -25,7 +25,7 @@
 
 const { CALL_MODES, INTERVIEW_MODES, buildSystem, applyRules, BASE_RULES } = require('./prompts');
 const { buildInterviewContext, detectCategory } = require('./interview-context');
-const { loadSkillFiles } = require('./skill-files');
+const { loadSkillFiles, bodyFor } = require('./skill-files');
 
 const BUILTIN = {
   interview: {
@@ -66,6 +66,16 @@ const TASKS = {
 // The pre-call brief is the same task in every mode; the mode's own
 // instructions (a skill body) shape what matters in it.
 TASKS.interview.prep = TASKS.call.prep = 'Task: write the pre-call brief described below from the pre-call context.';
+
+// Task lines for an action the skill file has its own `## Action:` section for.
+const SECTION_TASKS = {
+  assist: 'Task: from the screenshot and the conversation, give what is needed right now, as described above.',
+  say: 'Task: write the next spoken line, as described above.',
+  answerThis: 'Task: write the spoken answer to the question below, as described above.',
+  followup: 'Task: suggest the questions described above. Bullet list only.',
+  recap: 'Task: recap the call so far in the format described above.',
+  prep: 'Task: write the pre-call brief described above from the pre-call context.',
+};
 
 const MODE_NOTES_LIMIT = 20000;
 const MODE_INSTRUCTIONS_LIMIT = 2000;
@@ -125,7 +135,7 @@ function listSkills() {
   return allSkills()
     .slice()
     .sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || String(a.title).localeCompare(String(b.title)))
-    .map(({ id, name, title, description, source, path, mode }) => ({ id, name, title, mode: mode || title, description, source, path: path || null }));
+    .map(({ id, name, title, description, source, path, mode, prepHint }) => ({ id, name, title, mode: mode || title, description, source, path: path || null, prepHint: prepHint || null }));
 }
 
 /** The mode a note is taken in: the active skill, or General. */
@@ -143,7 +153,7 @@ const GENERAL_NOTES_FOCUS = 'Topics discussed; figures, names and dates exactly 
  * reference only — a note must say what was said, not what was planned.
  */
 function notesContextFor(settings, modeId) {
-  const skill = modeId && modeId !== 'general' ? allSkills().find((s) => s.id === modeId) || null : null;
+  const skill = skillForMode(modeId);
   const label = skill ? skill.mode || skill.title : 'General';
   const focus = (skill && skill.notesFocus) || GENERAL_NOTES_FOCUS;
   const prep = modeContextFor(settings, skill);
@@ -152,7 +162,31 @@ function notesContextFor(settings, modeId) {
       'Use these only to spell names, companies and terms correctly. Never add a fact, figure or commitment to the notes unless it appears in the transcript.\n' +
       prep.context.split('\n').slice(2).join('\n')
     : '';
-  return `Call type: ${label}.\nIn this kind of call, pay particular attention to: ${focus}${notes}`;
+  const guide = sectionFor(skill, 'notes');
+  return `Call type: ${label}.\nIn this kind of call, pay particular attention to: ${focus}` +
+    (guide ? `\n\n=== How to take notes on this kind of call ===\n${guide}` : '') + notes;
+}
+
+// Only a skill's own section for the action — not the shared body, which is
+// written for live coaching and would bloat a notes request.
+function sectionFor(skill, action) {
+  if (!skill || !skill.sections) return '';
+  return skill.sections.filter((sec) => sec.actions.includes(action) && sec.text).map((sec) => sec.text).join('\n\n');
+}
+
+function skillForMode(modeId) {
+  return modeId && modeId !== 'general' ? allSkills().find((s) => s.id === modeId) || null : null;
+}
+
+const GENERAL_EMAIL_GUIDE =
+  'A short, friendly follow-up from the user to the other side: thank them, restate what was agreed in one or two lines, ' +
+  'list the next steps with owners and dates exactly as in the notes, and anything the user promised to send. Under 150 words.';
+
+/** What the follow-up email draft needs to know about the note's mode. */
+function emailContextFor(modeId) {
+  const skill = skillForMode(modeId);
+  const label = skill ? skill.mode || skill.title : 'General';
+  return `Call type: ${label}.\n\n=== The email to write ===\n${sectionFor(skill, 'email') || GENERAL_EMAIL_GUIDE}`;
 }
 
 /** The active skill, or null for plain call intelligence. */
@@ -171,8 +205,13 @@ function fileModeDef(skill, mode) {
   if (!base) return null;
   const stories = skill.stories ? '\n\n## Story bank\n\n' + skill.stories : '';
   const notes = skill.notes ? '\n\n## Reference notes (the user\'s own facts — use them, never contradict them)\n\n' + skill.notes : '';
-  const task = (TASKS[skill.base] || TASKS.call)[mode] || '';
-  const system = skill.body + stories + notes + '\n\n' + GUARD + '\n\n' + task;
+  // A skill with its own section for this action defines the format; the task
+  // line then points at it instead of dictating a competing one.
+  const ownSection = !!(skill.sections && skill.sections.some((sec) => sec.actions.includes(mode) && sec.text));
+  const task = (ownSection && SECTION_TASKS[mode]) || (TASKS[skill.base] || TASKS.call)[mode] || '';
+  // Only this action's sections travel with the shared body, so one action's
+  // format cannot leak into another's.
+  const system = bodyFor(skill, mode) + stories + notes + '\n\n' + GUARD + '\n\n' + task;
   const cap = Number(skill.maxTokens && skill.maxTokens[mode]);
   return {
     ...base,
@@ -221,6 +260,7 @@ module.exports = {
   activeSkill,
   currentMode,
   notesContextFor,
+  emailContextFor,
   resolveAction,
   get loadErrors() { return loadErrors.slice(); },
 };

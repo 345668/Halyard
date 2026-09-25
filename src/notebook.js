@@ -1,6 +1,7 @@
 // A separate, encrypted archive. Capture recovery and the upload queue remain independent.
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { extractNoteFigures } = require('./note-figures');
 const MAX_TEXT = 1000000;
 const SECTIONS = ['keyPoints', 'decisions', 'actionItems', 'followUp'];
 function text(value, max, label) {
@@ -17,6 +18,7 @@ function validateNote(input) {
   result.modeLabel = typeof input.modeLabel === 'string' && input.modeLabel.trim() ? input.modeLabel.trim().slice(0, 80) : 'General';
   result.practiceId = typeof input.practiceId === 'string' ? input.practiceId.slice(0, 100) : '';
   if (result.workflow === 'technical-practice') require('./practice-source').getPractice(result.practiceId);
+  result.email = text(input.email || '', 10000, 'Follow-up email');
   result.practiceAttempt = text(input.practiceAttempt || '', 20000, 'Practice attempt');
   result.practiceFeedback = text(input.practiceFeedback || '', 40000, 'Practice feedback');
   for (const key of SECTIONS) {
@@ -69,6 +71,9 @@ function createNotebook({ file, safeStorage, now = Date.now }) {
       const prior = input.id ? get(input.id) : null;
       if (prior && input.revision !== prior.revision) throw new Error('This meeting changed in another operation. Reopen it before saving.');
       const fields = validateNote(input);
+      // Figures always come from the transcript as saved, never from the page,
+      // so they cannot drift from what was said.
+      fields.figures = extractNoteFigures(fields.transcript);
       const note = { ...prior, ...fields, id: prior?.id || crypto.randomUUID(), createdAt: prior?.createdAt || now(), updatedAt: now(), revision: (prior?.revision || 0) + 1 };
       persist(prior ? all.map(n => n.id === prior.id ? note : n) : [...all, note]);
       return structuredClone(note);
@@ -85,6 +90,11 @@ function exportMarkdown(note) {
   for (const [key, label] of [['keyPoints','Key points'],['decisions','Decisions'],['actionItems','Action items'],['followUp','Open questions / follow-up']]) {
     lines.push(`## ${label}`, ...(note[key].length ? note[key].map(v => `- ${v}`) : ['Not recorded.']), '');
   }
+  const figures = note.figures || [];
+  if (figures.length) {
+    lines.push('## Key figures', ...figures.map((f) => `- **${f.value}**${f.who ? ` (${f.who})` : ''}: ${f.context}`), '');
+  }
+  if (note.email) lines.push('## Follow-up email draft', note.email, '');
   if (note.workflow === 'technical-practice') {
     const { getPractice } = require('./practice-source');
     const source = getPractice(note.practiceId);

@@ -67,7 +67,8 @@ function createNotetakerSession({ notebook, capture, publish = () => {}, mode = 
     append(turn) {
       try {
         if (!currentId || !status().active) return;
-        pending += `${turn.channel === 'you' ? 'You' : 'Other participant'}: ${turn.text}\n`;
+        // Clock time on each turn, so a note can be checked against the call.
+        pending += `[${clock(turn.ts ? new Date(turn.ts) : now())}] ${turn.channel === 'you' ? 'You' : 'Them'}: ${turn.text}\n`;
         flush(); notify();
       } catch (e) {
         recording = false;
@@ -80,6 +81,10 @@ function createNotetakerSession({ notebook, capture, publish = () => {}, mode = 
     }
   };
 }
+function clock(date) {
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
 function sessionTitle(label, date) {
   const when = date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   return `${label && label !== 'General' ? label : 'Call'} · ${when}`;

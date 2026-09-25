@@ -37,6 +37,7 @@
             <span id="session-detail">Collects the call's transcript into a note. Halyard keeps working either way.</span>
           </div>
           <button class="btn btn-rec" id="session-toggle" role="switch" aria-checked="false">Take notes</button>
+          <label class="auto-draft" title="When a session finishes, draft the notes with AI straight away (you still review before saving)"><input type="checkbox" id="auto-draft" checked /> Draft on finish</label>
           <button class="btn" id="session-finish" disabled>Finish</button>
         </div>
         <div class="nb-top-actions">
@@ -103,6 +104,22 @@
             <section class="card"><div class="card-head"><h2>Open questions</h2></div><label class="sr-only" for="note-followUp">Open questions and follow-up</label><textarea id="note-followUp" class="field bare list" rows="5" placeholder="What still needs an answer"></textarea></section>
           </div>
 
+          <section class="card" id="figures-card" hidden aria-label="Key figures">
+            <div class="card-head"><h2>Key figures</h2><span class="fine">Found in the transcript, with what was said</span></div>
+            <ul class="figures" id="figures"></ul>
+          </section>
+
+          <section class="card" id="email-card" aria-label="Follow-up email">
+            <div class="card-head"><h2>Follow-up email</h2>
+              <div class="row tight">
+                <button type="button" class="btn btn-ai small" id="email-draft"><span class="ic" aria-hidden="true"></span>Draft email</button>
+                <button type="button" class="btn small" id="email-copy">Copy</button>
+              </div>
+            </div>
+            <label class="sr-only" for="note-email">Follow-up email</label>
+            <textarea id="note-email" class="field bare" rows="4" maxlength="10000" placeholder="Draft a follow-up from these notes, shaped by the call type. It's never sent — review, copy and send it yourself."></textarea>
+          </section>
+
           <details class="card" id="transcript-card">
             <summary><h2>Transcript</h2><span class="count" id="transcript-count"></span></summary>
             <label class="sr-only" for="note-transcript">Transcript</label>
@@ -119,6 +136,7 @@
           <option value="txt">Plain text</option>
           <option value="pdf">PDF</option>
         </select>
+        <button class="btn" id="copy-md" title="Copy the whole note as Markdown">Copy</button>
         <button class="btn" id="export">Export</button>
         <button class="btn btn-danger" id="delete">Delete</button>
       </footer>

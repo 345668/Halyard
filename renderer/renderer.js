@@ -1086,10 +1086,14 @@
     const e = prepEntry();
     $('#prep-filled').classList.toggle('show', !!((e.notes || '').trim() || (e.instructions || '').trim()));
   }
+  const PREP_NOTES_PLACEHOLDER = $('#prep-notes').placeholder;
   function loadPrep() {
     const e = prepEntry();
     $('#prep-mode-name').textContent = $('#mode-label') ? $('#mode-label').textContent : 'General';
     $('#prep-notes').value = e.notes || '';
+    // Each mode says what is worth pasting for it (halyard.prepHint).
+    const mode = modeList.find((m) => m.id === prepModeId());
+    $('#prep-notes').placeholder = (mode && mode.prepHint) || PREP_NOTES_PLACEHOLDER;
     $('#prep-instructions').value = e.instructions || '';
     $('#prep-saved').textContent = '';
     renderPrepCounts();

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, safeStorage, clipboard } = require('electron');
 const { randomUUID } = require('node:crypto');
 
 // Before anything resolves a path. app.getPath('userData') is derived from the
@@ -51,10 +51,10 @@ const { captureScreenshot } = require('./src/screen');
 const { createSTT, looksLikeHallucination } = require('./src/stt');
 const { parseDocumentFile } = require('./src/resume');
 const { createLLM } = require('./src/llm');
-const { resolveAction, configureSkillRoots, reloadSkills, currentMode, notesContextFor } = require('./src/skills');
+const { resolveAction, configureSkillRoots, reloadSkills, currentMode, notesContextFor, emailContextFor } = require('./src/skills');
 // Notetaker: docs/notetaker-glass-2026-09-25.md.
 const { createNotebook, exportMarkdown, exportHtml } = require('./src/notebook');
-const { generateNotes } = require('./src/note-generation');
+const { generateNotes, generateEmail } = require('./src/note-generation');
 const { createCaptureOwnership } = require('./src/capture-ownership');
 const { createNotetakerSession } = require('./src/notetaker-session');
 const { catalog: practiceCatalog, getPractice, generatePractice } = require('./src/practice-source');
@@ -1224,8 +1224,25 @@ for (const [channel, handler, options] of [
     noteAiBusy = true;
     try {
       const settings = store.getSettings();
-      return await generateNotes(createLLM(settings), note.transcript, notesContextFor(settings, note.mode));
+      // Long calls are drafted in parts; the page shows which one.
+      const onProgress = (part, parts) => { if (notebookWindow && !notebookWindow.isDestroyed()) notebookWindow.webContents.send('notes:progress', { part, parts }); };
+      return await generateNotes(createLLM(settings), note.transcript, notesContextFor(settings, note.mode), { onProgress });
     } finally { noteAiBusy = false; }
+  }, { overlay: false }],
+  ['notes:email', async (input) => {
+    const note = noteForAi(input);
+    noteAiBusy = true;
+    try { return await generateEmail(createLLM(store.getSettings()), note, emailContextFor(note.mode)); }
+    finally { noteAiBusy = false; }
+  }, { overlay: false }],
+  // Copy goes through main: the page's own clipboard access depends on focus.
+  ['notes:copy', (input) => {
+    const note = notebook.get(input?.id);
+    if (note.revision !== input.revision) throw new Error('Save the latest changes before copying.');
+    const text = input.what === 'email' ? note.email : exportMarkdown(note);
+    if (!text || !text.trim()) throw new Error('There is nothing to copy yet.');
+    clipboard.writeText(text);
+    return { copied: true };
   }, { overlay: false }],
   ['notes:practice', async (input) => {
     const note = noteForAi(input);

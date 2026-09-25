@@ -160,6 +160,7 @@ function fitToBudget(brief, turns, maxTokens) {
 module.exports = {
   estimateTokens,
   extractFigures,
+  FIGURE_PATTERNS,
   buildFoldPrompt,
   shouldFold,
   applyFold,

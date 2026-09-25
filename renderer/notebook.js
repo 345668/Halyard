@@ -13,7 +13,7 @@
   const $ = (id) => document.getElementById(id);
   if (api.platform === 'darwin') document.documentElement.classList.add('vibrant');
 
-  const TEXT_FIELDS = ['summary', 'transcript'];
+  const TEXT_FIELDS = ['summary', 'transcript', 'email'];
   const LIST_FIELDS = ['keyPoints', 'decisions', 'actionItems', 'followUp'];
 
   let selected = null;   // the note in the editor, or null for the empty view
@@ -32,6 +32,11 @@
   document.querySelector('.nb-empty-mark').innerHTML = icon('notebook-pen', { size: 26 });
   $('generate').querySelector('.ic').innerHTML = icon('sparkles', { size: 14 });
   $('import-live').querySelector('.ic').innerHTML = icon('file-down', { size: 14 });
+  $('email-draft').querySelector('.ic').innerHTML = icon('sparkles', { size: 12 });
+
+  // Draft on finish: a per-window preference, so plain browser storage.
+  try { $('auto-draft').checked = localStorage.getItem('halyard.notes.autoDraft') !== 'off'; } catch (_) { /* default on */ }
+  $('auto-draft').addEventListener('change', () => { try { localStorage.setItem('halyard.notes.autoDraft', $('auto-draft').checked ? 'on' : 'off'); } catch (_) { /* not remembered */ } });
 
   // ------------------------------------------------------------ messages
   function message(text, kind) {
@@ -42,7 +47,7 @@
 
   // ------------------------------------------------------------ editor
   const blank = (workflow = 'meeting') => ({
-    title: '', summary: '', transcript: '', keyPoints: [], decisions: [], actionItems: [], followUp: [],
+    title: '', summary: '', transcript: '', email: '', figures: [], keyPoints: [], decisions: [], actionItems: [], followUp: [],
     workflow, mode: mode.id, modeLabel: mode.label,
     practiceId: workflow === 'technical-practice' ? (catalog[0] && catalog[0].id) || '' : '', practiceAttempt: '', practiceFeedback: '',
   });
@@ -64,6 +69,7 @@
       $('updated').textContent = note.updatedAt ? 'Edited ' + new Date(note.updatedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Not saved yet';
       renderPractice();
       renderTranscriptCount();
+      renderFigures(note.figures || []);
     }
     dirty = false;
     renderControls();
@@ -97,8 +103,28 @@
     $('export').disabled = !has || live || !selected.id;
     $('delete').disabled = !has || live || !selected.id;
     $('format').disabled = !has || live;
+    $('copy-md').disabled = !has || live || !selected.id;
+    $('email-draft').disabled = !has || live;
+    $('email-copy').disabled = !has || live || !$('note-email').value.trim();
     if (!dirty) $('save').textContent = 'Save';
     $('session-finish').disabled = !session.noteId;
+  }
+
+  function renderFigures(figures) {
+    const list = $('figures');
+    list.replaceChildren();
+    for (const f of figures) {
+      const li = document.createElement('li');
+      const value = document.createElement('span');
+      value.className = 'value';
+      value.textContent = f.value;
+      const context = document.createElement('span');
+      if (f.who) { const who = document.createElement('span'); who.className = 'who'; who.textContent = f.who; context.append(who); }
+      context.append(document.createTextNode(f.context));
+      li.append(value, context);
+      list.append(li);
+    }
+    $('figures-card').hidden = !figures.length || $('workflow').value === 'technical-practice';
   }
 
   function renderTranscriptCount() {
@@ -251,7 +277,8 @@
     renderSession(await api.notesSessionStatus());
     fill(note);
     await refresh();
-    message('Finished. Review the transcript, then draft notes with AI or write your own.');
+    if ($('auto-draft').checked && note.transcript.trim()) await draftNotes();
+    else message('Finished. Review the transcript, then draft notes with AI or write your own.');
   }));
   $('import-live').addEventListener('click', () => run(async () => {
     await save();
@@ -262,9 +289,13 @@
   }));
   $('save').addEventListener('click', () => run(save));
   $('editor').addEventListener('submit', (e) => { e.preventDefault(); run(save); });
-  $('editor').addEventListener('input', (e) => { if (e.target.id === 'note-transcript') renderTranscriptCount(); markDirty(); });
+  $('editor').addEventListener('input', (e) => {
+    if (e.target.id === 'note-transcript') renderTranscriptCount();
+    markDirty();
+    if (e.target.id === 'note-email') $('email-copy').disabled = !e.target.value.trim();
+  });
 
-  $('generate').addEventListener('click', () => run(async () => {
+  async function draftNotes() {
     const note = await save();
     if (!note || !note.transcript || !note.transcript.trim()) throw new Error('Add a transcript first: take notes during a call, save the current call, or paste one.');
     message(`Drafting ${note.modeLabel && note.modeLabel !== 'General' ? note.modeLabel.toLowerCase() + ' ' : ''}notes with your AI provider…`);
@@ -273,6 +304,33 @@
     dirty = true;
     $('save').textContent = 'Save draft';
     message('Draft ready. Check decisions, figures and owners against the transcript, then save.');
+  }
+  $('generate').addEventListener('click', () => run(draftNotes));
+  api.on('notes:progress', ({ part, parts }) => {
+    if (parts > 1) message(part < parts ? `Long call: drafting part ${part} of ${parts - 1}…` : 'Long call: writing the overall summary…');
+  });
+
+  $('email-draft').addEventListener('click', () => run(async () => {
+    if ($('note-email').value.trim() && !window.confirm('Replace the email draft?')) return;
+    const note = await save();
+    if (!note) throw new Error('Write or draft the notes first.');
+    message('Drafting the follow-up email…');
+    const result = await api.notesEmail({ id: note.id, revision: note.revision });
+    $('note-email').value = result.email;
+    markDirty();
+    $('save').textContent = 'Save draft';
+    message('Email drafted from your notes. It is never sent: check it, save, then Copy.');
+  }));
+  $('email-copy').addEventListener('click', () => run(async () => {
+    const note = await save();
+    await api.notesCopy({ id: note.id, revision: note.revision, what: 'email' });
+    message('Email copied. Paste it into your mail app.');
+  }));
+  $('copy-md').addEventListener('click', () => run(async () => {
+    const note = await save();
+    if (!note) throw new Error('Write something before copying.');
+    await api.notesCopy({ id: note.id, revision: note.revision, what: 'markdown' });
+    message('Copied as Markdown, with the transcript.');
   }));
 
   $('export').addEventListener('click', () => run(async () => {

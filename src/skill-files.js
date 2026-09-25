@@ -20,6 +20,11 @@
 //     answerLength: short | long spoken-answer length for call-based skills
 //     notesFocus: "…"            what the notetaker should pull out of a call
 //                                in this mode (one line; see src/skills.js)
+//     prepHint: "…"              what to paste in the Prep tab for this mode
+//
+// Action sections: a body heading `## Action: say` (or `## Action: say,
+// answerThis`) starts a section sent only with those actions; the rest of the
+// body is shared. Design: docs/skills-playbooks-and-notes-2026-09-25.md.
 //
 // Next to SKILL.md, two optional files are loaded with the skill:
 //   stories.md — a story bank (interview)
@@ -40,6 +45,46 @@ const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const RESERVED = /anthropic|claude/;
 const KNOWN_MODES = ['assist', 'say', 'followup', 'recap', 'ask', 'answerThis'];
 const KNOWN_CONTEXT = ['resume', 'jobDescription', 'stories'];
+// Actions a body section can target: the overlay's actions, plus the Prep
+// brief and the notetaker's two drafts.
+const SECTION_ACTIONS = [...KNOWN_MODES, 'prep', 'notes', 'email'];
+const ACTION_HEADING = /^##\s+Action:\s*(.+?)\s*$/;
+
+/**
+ * Split a body into the shared part and its action sections.
+ * @returns {{ shared: string, sections: {actions: string[], text: string}[], errors: string[] }}
+ */
+function splitActionSections(body) {
+  const shared = [];
+  const sections = [];
+  const errors = [];
+  let current = null;
+  for (const line of String(body || '').split('\n')) {
+    const action = ACTION_HEADING.exec(line);
+    if (action) {
+      const actions = action[1].split(',').map((a) => a.trim()).filter(Boolean);
+      for (const a of actions) if (!SECTION_ACTIONS.includes(a)) errors.push(`unknown action section "${a}"`);
+      current = { actions, lines: [] };
+      sections.push(current);
+      continue;
+    }
+    // Any other level-2 heading ends an action section.
+    if (current && /^##\s/.test(line)) current = null;
+    (current ? current.lines : shared).push(line);
+  }
+  return {
+    shared: shared.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+    sections: sections.map((sec) => ({ actions: sec.actions, text: sec.lines.join('\n').trim() })),
+    errors,
+  };
+}
+
+/** The body as one action sees it: the shared part and that action's sections. */
+function bodyFor(skill, action) {
+  if (!skill || !skill.sections) return skill ? skill.body : '';
+  const own = skill.sections.filter((sec) => sec.actions.includes(action) && sec.text).map((sec) => sec.text);
+  return [skill.shared, ...own].filter(Boolean).join('\n\n');
+}
 const BODY_LIMIT = 20000; // characters; the guidance is "under ~500 lines"
 
 function parseScalar(raw) {
@@ -106,6 +151,8 @@ function validateSkill(meta, body) {
   if (h.base && !['interview', 'call'].includes(h.base)) errors.push('halyard.base must be "interview" or "call"');
   if (h.answerLength && !['short', 'long'].includes(h.answerLength)) errors.push('halyard.answerLength must be "short" or "long"');
   if (h.notesFocus !== undefined && (typeof h.notesFocus !== 'string' || h.notesFocus.length > 600)) errors.push('halyard.notesFocus must be text of at most 600 characters');
+  if (h.prepHint !== undefined && (typeof h.prepHint !== 'string' || h.prepHint.length > 400)) errors.push('halyard.prepHint must be text of at most 400 characters');
+  errors.push(...splitActionSections(body).errors);
   if (h.order !== undefined && !Number.isFinite(h.order)) errors.push('halyard.order must be a number');
   for (const mode of [].concat(h.modes || [])) if (!KNOWN_MODES.includes(mode)) errors.push(`halyard.modes: unknown action "${mode}"`);
   for (const field of [].concat(h.context || [])) if (!KNOWN_CONTEXT.includes(field)) errors.push(`halyard.context: unknown field "${field}"`);
@@ -129,17 +176,21 @@ function loadSkillDir(dir, source) {
   const stories = readIfExists(path.join(dir, 'stories.md'));
   const notes = readIfExists(path.join(dir, 'notes.md'));
   const title = (/^#\s+(.+)$/m.exec(body) || [])[1];
+  const split = splitActionSections(body);
   return {
     id: h.replaces || meta.name,
     name: meta.name,
     title: title ? title.trim() : meta.name,
     description: meta.description.trim(),
     body,
+    shared: split.shared,
+    sections: split.sections,
     stories: stories && stories.trim() ? stories.trim() : null,
     notes: notes && notes.trim() ? notes.trim() : null,
     mode: typeof h.mode === 'string' && h.mode.trim() ? h.mode.trim() : null,
     order: Number.isFinite(h.order) ? h.order : 100,
     answerLength: h.answerLength || null,
+    prepHint: typeof h.prepHint === 'string' && h.prepHint.trim() ? h.prepHint.trim() : null,
     notesFocus: typeof h.notesFocus === 'string' && h.notesFocus.trim() ? h.notesFocus.trim() : null,
     base: h.base || 'call',
     modes: h.modes ? [].concat(h.modes) : KNOWN_MODES.slice(),
@@ -172,4 +223,4 @@ function loadSkillFiles(roots) {
   return { skills: [...byId.values()], errors };
 }
 
-module.exports = { parseSkillMarkdown, validateSkill, loadSkillDir, loadSkillFiles, KNOWN_MODES, KNOWN_CONTEXT };
+module.exports = { parseSkillMarkdown, validateSkill, loadSkillDir, loadSkillFiles, splitActionSections, bodyFor, KNOWN_MODES, KNOWN_CONTEXT, SECTION_ACTIONS };

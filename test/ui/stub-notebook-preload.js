@@ -35,6 +35,8 @@ window.halyard = {
   notesSave: async (input) => { record('notesSave', input); return notebook.save({ ...input, sessionState: 'ready' }); },
   notesFromLive: async () => { record('notesFromLive'); const n = notebook.save({ title: 'Sales call · live', transcript: live.transcript, mode: mode.id, modeLabel: mode.label }); return { id: n.id, title: n.title, characters: live.transcript.length }; },
   notesGenerate: async (input) => { record('notesGenerate', input); return { summary: 'Start in October if legal signs by the 15th.', keyPoints: ['October start'], decisions: [], actionItems: ['Legal to sign · by the 15th'], followUp: [] }; },
+  notesEmail: async (input) => { record('notesEmail', input); return { email: 'Subject: Next steps\n\nHi there, thanks for today.' }; },
+  notesCopy: async (input) => { record('notesCopy', input); return { copied: true }; },
   notesDelete: async (input) => { record('notesDelete', input); return notebook.remove(input.id, input.revision); },
   notesExport: async (input) => { record('notesExport', input); return { exported: true }; },
   notesHide: async (q) => { record('notesHide', q); return true; },

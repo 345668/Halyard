@@ -235,6 +235,7 @@ async function run() {
     assert(await js(`return $('#prep-filled').classList.contains('show');`), 'the Prep tab does not show that context is set');
     await click('#mode-btn'); await click('#mode-menu [data-mode-id="sales-call"]');
     eq(await js(`return [$('#prep-mode-name').textContent, $('#prep-notes').value];`), ['Sales call', ''], 'sales starts empty');
+    assert(/pricing/.test(await js(`return $('#prep-notes').placeholder;`)), 'Prep does not say what to paste for a sales call');
     await click('#mode-btn'); await click('#mode-menu [data-mode-id="general"]');
     eq(await js(`return $('#prep-notes').value;`), 'Agenda: renewal, 400 seats', 'general context back');
   });
@@ -346,15 +347,42 @@ app.whenReady().then(async () => {
     assert(await until(() => js(`return $('#session').dataset.phase === 'idle' && !$('#title').disabled;`)), 'not editable after finish');
     eq(await js(`return window.__nb.audio;`), [true, false], 'audio acquired once and released');
     assert(/^Sales call · /.test(await js(`return $('#title').value;`)), 'session note titled with the mode');
+    assert(/^\[\d\d:\d\d\] Them: Budget/.test(await js(`return $('#note-transcript').value;`)), 'turns are timestamped');
+  });
+  await test('notebook: Draft on finish drafted the notes, unsaved, for review', async () => {
+    assert(await until(async () => (await nbCalls('notesGenerate')).length === 1), 'no draft on finish');
+    eq(await js(`return $('#save').textContent;`), 'Save draft', 'draft is unsaved');
   });
   await test('notebook: Draft with AI fills the editor unsaved; Save keeps it', async () => {
+    await click('#save');
     await click('#generate');
-    assert(await until(async () => (await nbCalls('notesGenerate')).length === 1), 'generate not called');
+    assert(await until(async () => (await nbCalls('notesGenerate')).length === 2), 'generate not called');
     eq(await js(`return $('#note-summary').value;`), 'Start in October if legal signs by the 15th.', 'draft summary');
     eq(await js(`return $('#save').textContent;`), 'Save draft', 'draft is unsaved');
     await click('#save');
     const id = await js(`return window.__nb.notebook.list('')[0].id;`);
     eq((await js(`return window.__nb.notebook.get(${JSON.stringify(id)});`)).actionItems, ['Legal to sign · by the 15th'], 'draft saved');
+  });
+  await test('notebook: Key figures are found in the transcript on save, with the sentence', async () => {
+    await js(`$('#transcript-card').open = true;`);
+    await setField('#note-transcript', '[10:02] Them: We grew from 40k to $110k MRR since March.\n[10:03] You: Can we get 12,000 seats live by Q4?');
+    await click('#save');
+    assert(await visible('#figures-card'), 'figures card hidden');
+    const rows = await js(`return [...document.querySelectorAll('#figures li')].map(li => li.textContent);`);
+    assert(rows.some((r) => /\$110k/.test(r) && /MRR/.test(r)), 'money figure with its sentence: ' + JSON.stringify(rows));
+    assert(rows.some((r) => /Q4/.test(r)), 'quarter figure');
+  });
+  await test('notebook: Draft email fills the email card; Copy and Copy as Markdown go through main', async () => {
+    await js(`$('#email-card').scrollIntoView({ block: 'center' });`); await wait(150);
+    await click('#email-draft');
+    assert(await until(async () => (await nbCalls('notesEmail')).length === 1), 'email not drafted');
+    assert(/Subject: Next steps/.test(await js(`return $('#note-email').value;`)), 'email not shown');
+    await click('#email-copy');
+    assert(await until(async () => (await nbCalls('notesCopy')).some((c) => c.what === 'email')), 'email not copied');
+    const id = await js(`return window.__nb.notebook.list('')[0].id;`);
+    assert(/Subject: Next steps/.test((await js(`return window.__nb.notebook.get(${JSON.stringify(id)});`)).email), 'email saved before copy');
+    await click('#copy-md');
+    assert(await until(async () => (await nbCalls('notesCopy')).some((c) => c.what === 'markdown')), 'markdown not copied');
   });
   await test('notebook: search and the Practice filter narrow the list', async () => {
     await setField('#search', 'pricing');

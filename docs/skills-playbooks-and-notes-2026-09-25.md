@@ -104,7 +104,7 @@ Measured gaps in what shipped in PR #4:
 | 1 | **Chunked drafting.** Over 50k characters, the transcript is split at turn boundaries into chunks of up to 45k. Each chunk is drafted with the same prompt, then one merge call writes the summary from the partial summaries. Lists are merged and de-duplicated in code, not by the model. The ceiling rises to the notebook's 1,000,000-character cap. The deadline is per call, and cancellation is kept. | `src/note-generation.js` |
 | 2 | **Key figures section**, extracted in code from the transcript with the sentence each figure came from. Shown read-only in the editor, included in exports, recomputed on save. | `src/notebook.js`, `src/note-figures.js` |
 | 3 | **Follow-up email draft.** One click drafts an email from the saved notes, shaped by the mode's `## Action: email` section: a sales recap with the next step, a founder's thank-you with the materials promised, a VC's diligence request, an interview thank-you. It is a draft only: shown in an editor card with **Copy**, and never sent. It uses only the notes, not the full transcript. | `src/note-generation.js`, notebook UI |
-| 4 | **Timestamps**: live session turns are written as `[14:05] Them: …`. The parser for drafting ignores the time prefix. | `src/notetaker-session.js` |
+| 4 | **Timestamps**: live session turns are written as `[14:05] Them: …`. They stay in the transcript the draft is made from, so notes can cite them; the figures extractor reads past them. | `src/notetaker-session.js` |
 | 5 | **Draft on Finish** (toggle in the notebook, on by default): finishing a session starts the AI draft, which lands unsaved for review as before. | notebook UI |
 | 6 | **Copy as Markdown** next to Export. | notebook UI |
 

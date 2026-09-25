@@ -3,7 +3,7 @@
 // to Anker. Every channel is also checked against the sender in main.js.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const EVENTS = ['notes:session-state', 'notes:close-request', 'notes:select', 'capture:owners'];
+const EVENTS = ['notes:session-state', 'notes:close-request', 'notes:select', 'capture:owners', 'notes:progress'];
 
 contextBridge.exposeInMainWorld('halyard', {
   platform: process.platform,
@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('halyard', {
   notesSave: (input) => ipcRenderer.invoke('notes:save', input),
   notesFromLive: () => ipcRenderer.invoke('notes:from-live'),
   notesGenerate: (input) => ipcRenderer.invoke('notes:generate', input),
+  notesEmail: (input) => ipcRenderer.invoke('notes:email', input),
+  notesCopy: (input) => ipcRenderer.invoke('notes:copy', input),
   notesDelete: (input) => ipcRenderer.invoke('notes:delete', input),
   notesExport: (input) => ipcRenderer.invoke('notes:export', input),
   notesHide: (quitting) => ipcRenderer.invoke('notes:hide', quitting === true),

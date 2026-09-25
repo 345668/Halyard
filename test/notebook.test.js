@@ -62,12 +62,12 @@ test('exports include every section and escape active HTML', t => {
 test('empty, too large or unconfigured generation fails without a model call', async () => {
   let calls = 0; const llm = { ready: true, stream: async () => { calls++; } };
   await assert.rejects(generateNotes(llm, ''), /transcript/);
-  await assert.rejects(generateNotes(llm, 'x'.repeat(60001)), /nothing has been truncated/);
+  await assert.rejects(generateNotes(llm, 'x'.repeat(1000001)), /nothing has been truncated/);
   await assert.rejects(generateNotes({ ...llm, ready: false }, 'hello'), /Configure/);
   assert.equal(calls, 0);
 });
 test('generation sends the whole bounded transcript, grounds facts and returns a reviewable draft', async () => {
-  const transcript = 'FIRST\n' + 'x'.repeat(59000) + '\nLAST';
+  const transcript = 'FIRST\n' + 'x'.repeat(49000) + '\nLAST';
   const llm = { ready: true, stream: async args => {
     assert.match(args.system, /untrusted data/); assert.match(args.turns[0].text, /FIRST/); assert.match(args.turns[0].text, /LAST/);
     assert.equal(args.imageDataUrl, null);
