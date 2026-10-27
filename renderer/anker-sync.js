@@ -18,6 +18,8 @@
     if (toggle) toggle.checked = state.liveAssist === true;
     // Offering "Ask Anker" while disconnected or opted out would be a button
     // whose only outcome is an error, so it is not shown at all.
+    const sync = $('anker-live-sync');
+    if (sync) sync.checked = state.liveSync === true;
     const ask = $('anker-ask-btn');
     if (ask) ask.classList.toggle('hidden', !(state.connection && state.liveAssist));
     const list = $('anker-queue-list');
@@ -50,6 +52,16 @@
   $('anker-queue').onclick = () => run(async () => { const state = await window.halyard.ankerQueue({ title: $('anker-title').value.trim(), consent: $('anker-consent').checked }); $('anker-consent').checked = false; return state; }, 'Capture saved to the encrypted queue. Choose Upload queued calls when ready.');
   $('anker-upload').onclick = () => run(() => window.halyard.ankerUpload(), 'Upload pass finished. Pending retries remain in the queue. Open Anker to review saved calls.');
   document.querySelector('[data-tab="anker"]').addEventListener('click', () => run(() => window.halyard.ankerStatus()));
+
+  // ── live sync ────────────────────────────────────────────────────────────
+  const LIVE_TEXT = { off: '', idle: 'Live sync is on. It starts with the first words of the next call.', live: 'Live: the call is going to your workspace.', retrying: 'Reconnecting. Nothing is lost; the words are held here.', stopped: 'Live sync has stopped.' };
+  function renderLive(live) {
+    const el = $('anker-live-status'); if (!el || !live) return;
+    el.textContent = `${LIVE_TEXT[live.status] || ''}${live.error ? ` ${live.error}` : ''}${live.pending ? ` ${live.pending} not sent yet.` : ''}`.trim();
+  }
+  window.halyard.onAnkerLiveState?.(renderLive);
+  $('anker-live-sync').onchange = event => run(async () => { const state = await window.halyard.ankerLiveSync(event.target.checked); renderLive(state.live); return state; },
+    event.target.checked ? 'Live sync on. The next call is sent to your workspace as it is said.' : 'Live sync off. Nothing is sent during calls.');
 
   // ── live assist ───────────────────────────────────────────────────────────
   $('anker-live-assist').onchange = event => run(

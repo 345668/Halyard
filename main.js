@@ -50,7 +50,8 @@ const store = require('./src/store');
 const { captureScreenshot } = require('./src/screen');
 const { createSTT, looksLikeHallucination } = require('./src/stt');
 const { parseDocumentFile } = require('./src/resume');
-const { createLLM } = require('./src/llm');
+const { createLLM, setAnkerProvider } = require('./src/llm');
+const { createAnkerLive } = require('./src/anker-live');
 const { resolveAction, configureSkillRoots, reloadSkills, currentMode, notesContextFor, emailContextFor } = require('./src/skills');
 // Notetaker: docs/notetaker-glass-2026-09-25.md.
 const { createNotebook, exportMarkdown, exportHtml } = require('./src/notebook');
@@ -124,6 +125,7 @@ let sttDisabled = false; // set when the key can't reach any speech model (stops
 const buffers = { you: [], them: [] };
 const transcript = []; // { channel, text, ts } — capped at MAX_TRANSCRIPT_TURNS
 let ankerSync = null;
+let ankerLive = null;
 // The live capture is durable and segmented — see src/capture-buffer.js. It
 // replaces the in-memory ankerTranscript/ankerOverflow pair, which lost the
 // conversation on a crash and silently discarded everything past 60k chars.
@@ -216,6 +218,8 @@ function pushTranscript(turn) {
   if (appended?.rolled) {
     send('anker:segmented', { pendingSegments: appended.pendingSegments });
   }
+  // Live sync to a Halyard session in the connected workspace: off unless the person turned it on, and it can never break the copilot.
+  try { ankerLive?.push(turn); } catch { /* reported as state */ }
   transcript.push(turn);
   if (transcript.length > MAX_TRANSCRIPT_TURNS) {
     // Evicted turns used to be discarded outright, so in a ninety-minute
@@ -792,6 +796,8 @@ async function setCapturing(active) {
   // Stopping is a natural boundary — get the capture on disk now.
   try { ankerCapture?.flush(); } catch { /* keep stopping regardless */ }
   send('capture:state', { active: false, streaming: false, mode: stoppingLocalTranscriber ? 'local' : 'off' });
+  // Stopping listening ends the live call: whatever is left is sent, and Anker writes it up (call record, notes, analysis).
+  void endLiveCall();
   if (stoppingLocalTranscriber) {
     send('stt:status', { provider: 'local', status: 'stopping' });
     try {
@@ -930,6 +936,7 @@ async function runFeature(mode, userText, opts = {}) {
           turns: [{ role: 'user', text: built }],
           imageDataUrl,
           maxTokens: def.maxTokens,
+          action: mode,
           onToken: (t) => { if (streamSettled) return; rearm(); send('llm:token', { text: t }); }
         }),
         stalled
@@ -1067,6 +1074,11 @@ ipcMain.handle('transcript:clear', () => {
   ankerCapture?.clear();
   return { ok: true };
 });
+async function endLiveCall() {
+  if (!ankerLive) return;
+  const done = await ankerLive.end();
+  if (done) send('status', { message: done.callId ? `Your call is saved in Anker${done.analysis ? ' and analysed' : ''}${done.proposals ? `; ${done.proposals} suggested change${done.proposals > 1 ? 's are' : ' is'} waiting for you there` : ''}.` : 'Anker could not make a call record. Use the manual upload to keep it.' });
+}
 // Only the local overlay may invoke the upload bridge. Never accept a renderer URL/token destination.
 function requireAnkerSender(event) {
   if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) throw new Error('Anker sync is only available in the local app.');
@@ -1077,6 +1089,9 @@ for (const [channel, handler] of Object.entries({
   'anker:connect': token => ankerSync.connect(token),
   'anker:disconnect': () => ankerSync.disconnect(),
   'anker:live-assist': enabled => ankerSync.setLiveAssist(enabled === true),
+  // Live sync of the call to Halyard on Anker (its own consent, off by default). Turning it off ends the call being synced.
+  'anker:live-sync': async enabled => { const state = ankerSync.setLiveSync(enabled === true); if (enabled !== true) await endLiveCall(); return { ...state, live: ankerLive ? ankerLive.state() : null }; },
+  'anker:live-state': () => (ankerLive ? ankerLive.state() : null),
   // Ask Anker about the call in progress. Read-only upstream: the server
   // narrows the agent to tools that cannot write. The window is the tail of the
   // live transcript, capped well below the server's limit so a long call does
@@ -1188,7 +1203,10 @@ for (const [channel, handler, options] of [
   ['notes:save', (input) => {
     if (input?.id && notetaker.owns(input.id)) throw new Error('Finish the live session before editing its notes.');
     // The session controller owns the lifecycle, never the page.
-    return notebook.save({ ...input, sessionState: 'ready' });
+    const saved = notebook.save({ ...input, sessionState: 'ready' });
+    // The person's own notes join the live call in the workspace, as their version, when a call is being synced.
+    try { if (ankerLive?.isActive()) void ankerLive.putNotes(saved); } catch { /* sync problems are reported as state */ }
+    return saved;
   }],
   ['notes:catalog', () => practiceCatalog()],
   ['notes:modes', () => currentMode(store.getSettings())],
@@ -1657,6 +1675,11 @@ function launchApp() {
   notebook = createNotebook({ file: path.join(app.getPath('userData'), 'notebook.enc'), safeStorage });
   notetaker = createNotetakerSession({ notebook, capture: captureOwners, publish: publishNoteSession, mode: () => currentMode(store.getSettings()) });
   ankerSync = createAnkerSync({ file: path.join(app.getPath('userData'), 'anker-sync.enc'), safeStorage });
+  ankerLive = createAnkerLive({
+    connection: () => ankerSync.connectionInfo(), flags: () => ankerSync.flags(), getMode: () => (currentMode(store.getSettings()) || {}).id || 'general',
+    onState: (live) => send('anker:live-state', live),
+  });
+  setAnkerProvider(ankerLive.provider);
   ankerCapture = createCaptureBuffer({ file: path.join(app.getPath('userData'), 'capture.enc'), safeStorage, maxChars: MAX_TRANSCRIPT });
   if (isMac && app.dock) app.dock.hide();
 

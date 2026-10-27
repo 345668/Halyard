@@ -324,7 +324,23 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
   return full;
 }
 
+// "Anker AI" (src/anker-live.js): the workspace's own AI, reached with the connected device key. Registered by main.js at start-up.
+let ankerProvider = null;
+function setAnkerProvider(impl) { ankerProvider = impl; }
+
 function createLLM(settings) {
+  if (settings.provider === 'anker') {
+    const impl = ankerProvider;
+    const ready = !!(impl && impl.ready);
+    return {
+      provider: 'anker', model: 'Anker AI', apiKey: '', baseURL: '', ready,
+      configurationError: ready ? '' : 'Connect your Anker workspace first (Settings → Anker).',
+      async stream(params) {
+        if (!ready) throw new Error('Connect your Anker workspace first (Settings → Anker).');
+        return impl.stream(params);
+      },
+    };
+  }
   const provider = settings.provider;
   const keys = settings.apiKeys || {};
   let apiKey = keys[provider];
@@ -401,4 +417,4 @@ function createLLM(settings) {
   };
 }
 
-module.exports = { createLLM, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT, qwenModelFor, QWEN_VISION_DEFAULT };
+module.exports = { createLLM, setAnkerProvider, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT, qwenModelFor, QWEN_VISION_DEFAULT };

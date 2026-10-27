@@ -50,6 +50,8 @@ function createAnkerSync({ file, safeStorage, fetchImpl = fetch, now = Date.now 
       // Surfaced so the settings pane reflects the real stored value rather
       // than whatever the checkbox happened to be left at.
       liveAssist: s.liveAssist === true,
+      // Live sync of the call's words to a Halyard session (src/anker-live.js) is its own consent, off by default.
+      liveSync: s.liveSync === true,
       queue: s.queue.map(({ payload, ...item }) => ({ ...item, title: payload.title, characters: payload.transcript.length })),
       busy,
     };
@@ -79,6 +81,16 @@ function createAnkerSync({ file, safeStorage, fetchImpl = fetch, now = Date.now 
   }
   return {
     status: publicState,
+    /** The connection (token and scope) for the live bridge; null when not connected. Never sent to the renderer. */
+    connectionInfo() { try { const s = load(); return s.connection ? { token: s.connection.token, scope: s.connection.scope } : null; } catch { return null; } },
+    flags() { try { return { liveSync: load().liveSync === true, liveAssist: load().liveAssist === true }; } catch { return {}; } },
+    /** Opt in or out of sending the call's words to a live Halyard session in the workspace as they are said. */
+    setLiveSync(enabled) {
+      if (busy) throw new Error('Wait for the current Anker operation to finish.');
+      const current = load();
+      persist({ ...current, liveSync: enabled === true });
+      return publicState();
+    },
     /** Opt in or out of sending live transcript windows to Anker. */
     setLiveAssist(enabled) {
       if (busy) throw new Error('Wait for the current Anker operation to finish.');

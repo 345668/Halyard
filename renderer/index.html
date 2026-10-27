@@ -191,6 +191,10 @@
         <label class="s-help"><input id="anker-live-assist" type="checkbox" /> Let me ask Anker during a call. This sends a window of the running transcript to your workspace each time you ask.</label>
         <p class="s-help">Off by default, and separate from uploading. Anker can look things up and answer — it cannot change anything in your workspace from here. Nothing sent this way is stored as a call record; the saved transcript is still only what you queue above.</p>
 
+        <h3 style="margin-top:14px">Live sync</h3>
+        <label class="s-help"><input id="anker-live-sync" type="checkbox" /> Send the words of my calls to my workspace as they are said, so the call is in my library (with notes and analysis) and can be followed live on another device.</label>
+        <p class="s-help">Off by default. Only the words are sent (transcribed here), never audio or screenshots. You must have the permission you need to transcribe the conversation. Stopping listening ends the call and Anker writes it up. If the connection drops, what is not yet sent stays on this computer and the manual upload above still works. To answer with your workspace's AI instead of your own key, choose "Anker AI" as the provider.</p>
+        <p id="anker-live-status" role="status" aria-live="polite" class="s-help"></p>
         <p id="anker-status" role="status" aria-live="polite"></p>
       </div>
       <div class="s-body s-tab-pane" data-pane="keys">
@@ -205,6 +209,7 @@
           <button data-provider="minimax">MiniMax</button>
           <button data-provider="qwen">Qwen</button>
           <button data-provider="azure">Azure AI</button>
+          <button data-provider="anker">Anker AI</button>
         </div>
 
         <label class="s-label">API keys &amp; URLs <span class="s-hint">stored locally · never sent to any server</span></label>
